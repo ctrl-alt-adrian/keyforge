@@ -195,9 +195,9 @@ impl Keyforge {
             .join(" · ")
     }
     fn binding_summary(&self, source: &str) -> String {
-        self.definition_summaries
+        self.definition_bindings
             .get(source)
-            .cloned()
+            .map(|binding| binding.summary.clone())
             .unwrap_or_else(|| source.to_string())
     }
     fn definition_field(&self, field: &Field, cx: &mut Context<Self>) -> Div {
@@ -249,7 +249,7 @@ impl Keyforge {
             if let Some(state) = self.definition_choices.get(&field.id) {
                 row = row.child(
                     div().h(px(36.)).flex_shrink_0().child(
-                        Select::new(state)
+                        Select::new(&state.state)
                             .search_placeholder(if field.kind == Kind::Layers {
                                 "Add a layer…"
                             } else {
@@ -260,7 +260,7 @@ impl Keyforge {
                 );
             }
         } else if let Some(state) = self.definition_inputs.get(&field.id) {
-            row = row.child(Input::new(state));
+            row = row.child(Input::new(&state.state));
         }
         row
     }
@@ -270,7 +270,11 @@ impl Keyforge {
             return result;
         };
         let value = draft.get(field);
-        let spans = zmk::binding_spans(value).unwrap_or_default();
+        let spans = self
+            .definition_bindings
+            .get(value)
+            .map(|binding| binding.spans.as_slice())
+            .unwrap_or_default();
         let mut indices = (0..spans.len()).collect::<Vec<_>>();
         if references_only && indices.len() == 2 {
             indices.swap(0, 1);
@@ -337,7 +341,11 @@ impl Keyforge {
             let mode = draft.get(&format!("step-mode-{index}"));
             let field = format!("step-bindings-{index}");
             let source = draft.get(&field);
-            let references = zmk::binding_spans(source).unwrap_or_default();
+            let references = self
+                .definition_bindings
+                .get(source)
+                .map(|binding| binding.spans.as_slice())
+                .unwrap_or_default();
             let first = references
                 .first()
                 .map(|span| &source[span.clone()])
@@ -416,7 +424,7 @@ impl Keyforge {
                     .min_w_0();
                 if self.definition_source {
                     if let Some(state) = self.definition_inputs.get(&field) {
-                        body = body.child(Input::new(state));
+                        body = body.child(Input::new(&state.state));
                     }
                 } else {
                     if mode != "Raw"

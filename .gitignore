@@ -2,3 +2,5 @@
 .keyforge/
 /.worktrees/
 *.profraw
+/dist/
+__pycache__/

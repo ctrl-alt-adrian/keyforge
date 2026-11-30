@@ -1,5 +1,5 @@
 //! GPUI control entities mirror the core's drafts; they never own documents.
-use crate::app::Keyforge;
+use crate::app::{BindingDisplay, DefinitionControl, Keyforge};
 use gpui::*;
 use gpui_component::{
     WindowExt,
@@ -120,7 +120,7 @@ impl Keyforge {
             })
             .unwrap_or_default();
         self.definition_kind.clear();
-        self.definition_summaries.clear();
+        self.definition_bindings.clear();
         if let Some(draft) = &self.core.editor
             && section == Some(draft.section)
         {
@@ -137,24 +137,32 @@ impl Keyforge {
                 })
                 .unwrap_or_else(|| draft.get("behavior-type").into());
             let catalog = keyforge_core::bindings::macro_catalog(document);
-            let mut summaries = std::collections::BTreeMap::new();
+            let mut bindings = std::collections::BTreeMap::new();
             for field in &draft.fields {
                 if field.id != "bindings" && !field.id.starts_with("step-bindings-") {
                     continue;
                 }
-                summaries.insert(
-                    field.value.clone(),
-                    self.summarize_binding(&field.value, &catalog),
-                );
-                for span in keyforge_core::zmk::binding_spans(&field.value).unwrap_or_default() {
-                    let source = &field.value[span];
-                    summaries
+                let spans = keyforge_core::zmk::binding_spans(&field.value).unwrap_or_default();
+                for span in &spans {
+                    let source = &field.value[span.clone()];
+                    bindings
                         .entry(source.to_string())
-                        .or_insert_with(|| self.summarize_binding(source, &catalog));
+                        .or_insert_with(|| BindingDisplay {
+                            summary: self.summarize_binding(source, &catalog),
+                            spans: std::iter::once(0..source.len()).collect(),
+                        });
                 }
+                bindings.insert(
+                    field.value.clone(),
+                    BindingDisplay {
+                        summary: self.summarize_binding(&field.value, &catalog),
+                        spans,
+                    },
+                );
             }
-            self.definition_summaries = summaries;
+            self.definition_bindings = bindings;
         }
+
         let name = self
             .core
             .layer_name_draft
@@ -208,6 +216,10 @@ impl Keyforge {
             .as_ref()
             .map(|draft| draft.fields.clone())
             .unwrap_or_default();
+        self.definition_inputs
+            .retain(|id, _| fields.iter().any(|field| field.id == *id));
+        self.definition_choices
+            .retain(|id, _| fields.iter().any(|field| field.id == *id));
         for mut field in fields {
             if self.definition_source
                 && let Some(index) = field
@@ -252,10 +264,8 @@ impl Keyforge {
                 if !self.definition_choices.contains_key(&field.id) {
                     let state = crate::binding_controls::new_choices(window, cx);
                     let id = field.id.clone();
-                    self._subscriptions.push(cx.subscribe_in(
-                        &state,
-                        window,
-                        move |_, _, event, window, cx| {
+                    let subscription =
+                        cx.subscribe_in(&state, window, move |_, _, event, window, cx| {
                             if let SelectEvent::Confirm(Some(value)) = event {
                                 let value = value.clone();
                                 let id = id.clone();
@@ -293,30 +303,35 @@ impl Keyforge {
                                     }
                                 });
                             }
+                        });
+                    self.definition_choices.insert(
+                        field.id.clone(),
+                        DefinitionControl {
+                            state,
+                            _subscription: subscription,
                         },
-                    ));
-                    self.definition_choices.insert(field.id.clone(), state);
-                }
-                self.definition_choices[&field.id].update(cx, |state, cx| {
-                    state.set_items(
-                        crate::binding_controls::BindingOptions::new(choices),
-                        window,
-                        cx,
                     );
-                    if field.kind == Kind::Layers {
-                        state.set_selected_index(None, window, cx);
-                    } else {
-                        state.set_selected_value(&field.value, window, cx);
-                    }
-                });
+                }
+                self.definition_choices[&field.id]
+                    .state
+                    .update(cx, |state, cx| {
+                        state.set_items(
+                            crate::binding_controls::BindingOptions::new(choices),
+                            window,
+                            cx,
+                        );
+                        if field.kind == Kind::Layers {
+                            state.set_selected_index(None, window, cx);
+                        } else {
+                            state.set_selected_value(&field.value, window, cx);
+                        }
+                    });
             } else {
                 if !self.definition_inputs.contains_key(&field.id) {
                     let state = cx.new(|cx| InputState::new(window, cx));
                     let id = field.id.clone();
-                    self._subscriptions.push(cx.subscribe_in(
-                        &state,
-                        window,
-                        move |this, input, event, window, cx| {
+                    let subscription =
+                        cx.subscribe_in(&state, window, move |this, input, event, window, cx| {
                             if matches!(event, InputEvent::Change) {
                                 let value = input.read(cx).value().to_string();
                                 let group = id
@@ -345,12 +360,24 @@ impl Keyforge {
                                     this.command(command, window, cx);
                                 }
                             }
+                        });
+                    self.definition_inputs.insert(
+                        field.id.clone(),
+                        DefinitionControl {
+                            state,
+                            _subscription: subscription,
                         },
-                    ));
-                    self.definition_inputs.insert(field.id.clone(), state);
+                    );
                 }
-                if self.definition_inputs[&field.id].read(cx).value().as_ref() != field.value {
+                if self.definition_inputs[&field.id]
+                    .state
+                    .read(cx)
+                    .value()
+                    .as_ref()
+                    != field.value
+                {
                     self.definition_inputs[&field.id]
+                        .state
                         .update(cx, |state, cx| state.set_value(field.value, window, cx));
                 }
             }
@@ -445,12 +472,7 @@ impl Keyforge {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.core.workspace.focus_mode {
-            self.command(Command::ToggleFocusMode, window, cx);
-        }
-        if !self.core.workspace.visible(keyforge_core::Pane::Left) {
-            self.command(Command::TogglePane(keyforge_core::Pane::Left), window, cx);
-        }
+        self.show_pane(keyforge_core::Pane::Left, window, cx);
         self.command(Command::BeginLayerRename(layer), window, cx);
         if self
             .core

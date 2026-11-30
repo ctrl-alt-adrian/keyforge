@@ -1,3 +1,5 @@
 [alias]
 app = "run --locked --manifest-path frontends/gpui/Cargo.toml"
+build-local = "build --locked --manifest-path frontends/gpui/Cargo.toml --bin keyforge-gpui"
+build-app = "build --release --locked --manifest-path frontends/gpui/Cargo.toml --bin keyforge-gpui"
 gallery = "run --locked --manifest-path frontends/gpui/Cargo.toml --features gallery -- --gallery"

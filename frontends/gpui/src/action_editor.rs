@@ -214,9 +214,18 @@ impl Keyforge {
             );
         }
         if let Some(preview) = &self.binding_preview {
-            view = view.child(caption("SHARED DEFINITION", cx).mt_2());
-            let automatic = spec.is_some_and(|spec| spec.parameters.is_empty());
-            if automatic || self.binding_definition_preview {
+            view = view.child(caption("SHARED DEFINITION", cx).mt_2()).child(
+                disclosure(
+                    "view-shared-definition",
+                    "View definition",
+                    self.binding_definition_preview,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.binding_definition_preview = !this.binding_definition_preview;
+                    cx.notify();
+                })),
+            );
+            if self.binding_definition_preview {
                 for line in preview.lines.iter().take(6) {
                     view = view.child(
                         div()
@@ -225,15 +234,6 @@ impl Keyforge {
                             .child(line.clone()),
                     );
                 }
-            } else {
-                view = view.child(
-                    disclosure("view-shared-definition", "View definition", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.binding_definition_preview = true;
-                            cx.notify();
-                        }),
-                    ),
-                );
             }
             view = view.child(
                 self.button(

@@ -136,6 +136,25 @@ fn field(app: &mut Application, name: &str, value: &str) {
     })
     .unwrap();
 }
+fn temporary_directory(label: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "keyforge-v05-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+fn finish_repository_operation(app: &mut Application) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while app.connection.busy && std::time::Instant::now() < deadline {
+        app.poll();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        !app.connection.busy,
+        "Repository operation did not complete"
+    );
+}
 
 #[test]
 fn metadata_controls_parameter_types_and_original_serialization_order() {
@@ -698,12 +717,7 @@ fn a_running_local_build_cannot_be_replaced_by_save_and_build() {
 
 #[test]
 fn artifact_export_is_explicit_and_never_overwrites_existing_firmware() {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "keyforge-v05-export-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = temporary_directory("export");
     fs::create_dir_all(root.join("export")).unwrap();
     let source = root.join("corne_left.uf2");
     fs::write(&source, b"firmware snapshot").unwrap();
@@ -714,4 +728,320 @@ fn artifact_export_is_explicit_and_never_overwrites_existing_firmware() {
     assert_eq!(fs::read(&target).unwrap(), b"existing user firmware");
     assert_eq!(fs::read(&source).unwrap(), b"firmware snapshot");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_source_load_cannot_replace_intervening_edits_and_can_retry_after_discard() {
+    let mut app = app("&kp A");
+    key(&mut app);
+    let root = temporary_directory("late-open");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("incoming.keymap");
+    let source = app
+        .project
+        .zmk
+        .as_ref()
+        .unwrap()
+        .source
+        .replace("\"Layer 0\"", "\"Incoming\"");
+    fs::write(&path, source).unwrap();
+    app.dispatch(Command::OpenLocal(path.clone())).unwrap();
+    // Completion is delivered only by poll, so this edit always precedes acceptance.
+    argument(&mut app, BindingTarget::Key, 0, "B");
+    let edited = app.project.clone();
+    finish_repository_operation(&mut app);
+    assert_eq!(app.project, edited);
+    assert!(app.has_changes());
+    assert_eq!(app.selected_binding().unwrap().zmk(), "&kp B");
+    app.dispatch(Command::DiscardChanges).unwrap();
+    app.dispatch(Command::OpenLocal(path)).unwrap();
+    finish_repository_operation(&mut app);
+    assert_eq!(app.project.keymap.layers[0].name, "Incoming");
+    assert!(!app.has_changes());
+    drop(app);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reselecting_the_active_layer_preserves_an_invalid_key_expression() {
+    let mut app = app("&kp A");
+    key(&mut app);
+    let before = app.project.clone();
+    assignment(
+        &mut app,
+        BindingTarget::Key,
+        BindingEdit::Expression("&kp LC(".into()),
+    );
+    app.dispatch(Command::SelectLayer(LayerId(0))).unwrap();
+    assert_eq!(
+        app.assignment_source(&BindingTarget::Key).as_deref(),
+        Some("&kp LC(")
+    );
+    assert_eq!(app.project, before);
+    assert!(app.has_unapplied_draft());
+    assert!(!app.can_undo());
+    assignment(
+        &mut app,
+        BindingTarget::Key,
+        BindingEdit::Expression("&kp LC(B)".into()),
+    );
+    assert_eq!(app.selected_binding().unwrap().zmk(), "&kp LC(B)");
+    assert!(!app.has_unapplied_draft());
+}
+
+#[test]
+fn invalid_nested_actions_block_deletion_and_secondary_definition_edits() {
+    let mut app = app("&kp A");
+    definition(
+        &mut app,
+        Destination::Combos,
+        Section::Combos,
+        "escape_combo",
+    );
+    let before = app.project.clone();
+    let target = BindingTarget::Field {
+        field: "bindings".into(),
+        binding: 0,
+    };
+    assignment(
+        &mut app,
+        target.clone(),
+        BindingEdit::Expression("&kp".into()),
+    );
+    for command in [
+        Command::DeleteDefinition,
+        Command::ToggleComboPosition(2),
+        Command::ToggleEditorLayer {
+            field: "layers".into(),
+            layer: LayerId(1),
+        },
+    ] {
+        assert!(app.dispatch(command).is_err());
+        assert_eq!(app.project, before);
+        assert_eq!(app.assignment_source(&target).as_deref(), Some("&kp"));
+    }
+    app.dispatch(Command::DiscardBindingDraft).unwrap();
+    app.dispatch(Command::DeleteDefinition).unwrap();
+    assert!(
+        editor::entries(&app.project, Section::Combos, 0)
+            .unwrap()
+            .is_empty()
+    );
+    app.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.project, before);
+}
+
+#[test]
+fn dirty_definition_fields_block_diagnostic_navigation_until_reverted() {
+    let mut app = app("&kp A");
+    definition(
+        &mut app,
+        Destination::Combos,
+        Section::Combos,
+        "escape_combo",
+    );
+    let before = app.project.clone();
+    field(&mut app, "timeout-ms", "unfinished");
+    assert!(
+        app.dispatch(Command::RevealDiagnostic {
+            layer: LayerId(0),
+            key: KeyPosition(1)
+        })
+        .is_err()
+    );
+    assert_eq!(app.destination, Destination::Combos);
+    assert_eq!(app.editor.as_ref().unwrap().get("timeout-ms"), "unfinished");
+    assert_eq!(app.project, before);
+    app.dispatch(Command::RevertDefinition).unwrap();
+    app.dispatch(Command::RevealDiagnostic {
+        layer: LayerId(0),
+        key: KeyPosition(1),
+    })
+    .unwrap();
+    assert_eq!(app.destination, Destination::Keymap);
+    assert_eq!(app.selected_key, Some(KeyPosition(1)));
+}
+
+#[test]
+fn invalid_layer_names_survive_history_attempts_until_cancelled() {
+    let mut app = app("&kp A");
+    key(&mut app);
+    argument(&mut app, BindingTarget::Key, 0, "B");
+    let staged = app.project.clone();
+    app.dispatch(Command::BeginLayerRename(LayerId(1))).unwrap();
+    app.dispatch(Command::SetLayerName(String::new())).unwrap();
+    assert!(app.dispatch(Command::Undo).is_err());
+    assert!(app.dispatch(Command::Redo).is_err());
+    assert_eq!(app.project, staged);
+    assert_eq!(app.layer_name_draft.as_ref().unwrap().name, "");
+    app.dispatch(Command::CancelLayerRename).unwrap();
+    app.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.selected_binding().unwrap().zmk(), "&kp A");
+}
+
+#[test]
+fn legacy_modifier_edits_preserve_aliases_and_wait_for_explicit_apply() {
+    let mut app = app("&kp LC(LS(A))");
+    key(&mut app);
+    let before = app.project.clone();
+    app.dispatch(Command::ChooseBindingArgument {
+        index: 0,
+        value: "DOLLAR".into(),
+    })
+    .unwrap();
+    app.dispatch(Command::ToggleBindingModifier {
+        index: 0,
+        modifier: "LS".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        app.assignment_source(&BindingTarget::Key).as_deref(),
+        Some("&kp LC(DOLLAR)")
+    );
+    assert_eq!(app.project, before);
+    app.dispatch(Command::ApplyBinding).unwrap();
+    assert_eq!(app.selected_binding().unwrap().zmk(), "&kp LC(DOLLAR)");
+    app.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.project, before);
+}
+
+#[test]
+fn short_legacy_drafts_validate_without_losing_the_staged_binding() {
+    use keyforge_core::{Behavior, BindingDraft};
+    let mut app = app("&kp A");
+    key(&mut app);
+    let before = app.project.clone();
+    app.draft = Some(BindingDraft {
+        behavior: Behavior::Custom,
+        parameters: vec![],
+        reference: None,
+    });
+    assert!(app.dispatch(Command::ApplyBinding).is_err());
+    assert_eq!(app.project, before);
+    assert!(!app.draft_diagnostics().is_empty());
+    app.draft = Some(BindingDraft {
+        behavior: Behavior::KeyPress,
+        parameters: vec!["B".into()],
+        reference: None,
+    });
+    app.dispatch(Command::ApplyBinding).unwrap();
+    assert_eq!(app.selected_binding().unwrap().zmk(), "&kp B");
+    app.draft = Some(BindingDraft {
+        behavior: Behavior::Transparent,
+        parameters: vec![],
+        reference: None,
+    });
+    app.dispatch(Command::ApplyBinding).unwrap();
+    assert_eq!(app.selected_binding().unwrap().zmk(), "&trans");
+}
+
+#[test]
+fn combo_binding_headers_are_idempotent_and_undo_restores_the_original_source() {
+    let mut app = app("&kp A");
+    definition(
+        &mut app,
+        Destination::Combos,
+        Section::Combos,
+        "escape_combo",
+    );
+    let before = app.project.clone();
+    let original = &before.zmk.as_ref().unwrap().source;
+    let target = BindingTarget::Field {
+        field: "bindings".into(),
+        binding: 0,
+    };
+    assignment(
+        &mut app,
+        target.clone(),
+        BindingEdit::Expression("&bt BT_CLR".into()),
+    );
+    let expected = format!(
+        "#include <dt-bindings/zmk/bt.h>\n{}",
+        original.replacen("bindings = <&kp ESC>;", "bindings = <&bt BT_CLR>;", 1)
+    );
+    assert_eq!(app.project.zmk.as_ref().unwrap().source, expected);
+    app.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.project, before);
+    app.dispatch(Command::Redo).unwrap();
+    assignment(
+        &mut app,
+        target,
+        BindingEdit::Expression("&bt BT_NXT".into()),
+    );
+    assert_eq!(
+        app.project
+            .zmk
+            .as_ref()
+            .unwrap()
+            .source
+            .matches("#include <dt-bindings/zmk/bt.h>")
+            .count(),
+        1
+    );
+    assert_eq!(property(&app, "vendor-property"), "<918>");
+}
+
+#[test]
+fn macro_binding_edits_add_headers_without_reinterpreting_other_groups() {
+    let mut app = app("&kp A");
+    definition(&mut app, Destination::Macros, Section::Macros, "copy");
+    let before = app.project.clone();
+    let mut expected = zmk::cell_groups(&property(&app, "bindings")).unwrap();
+    app.dispatch(Command::SetMacroExpression {
+        index: 1,
+        source: "&bt BT_CLR".into(),
+    })
+    .unwrap();
+    expected[1] = "&bt BT_CLR".into();
+    assert_eq!(
+        zmk::cell_groups(&property(&app, "bindings")).unwrap(),
+        expected
+    );
+    assert!(
+        app.project
+            .zmk
+            .as_ref()
+            .unwrap()
+            .source
+            .contains("#include <dt-bindings/zmk/bt.h>")
+    );
+    assert_eq!(property(&app, "vendor-property"), "\"keep macro metadata\"");
+    app.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.project, before);
+}
+
+#[test]
+fn sensor_binding_edits_add_headers_and_preserve_other_layers_and_source() {
+    let project = app("&kp A").project;
+    let mut document = project.zmk.unwrap();
+    document.source = document
+        .source
+        .replace("#include <dt-bindings/zmk/keys.h>\n", "");
+    if let Origin::Local { saved_source, .. } = &mut document.origin {
+        saved_source.clone_from(&document.source);
+    }
+    let mut app = Application::from_project(document.project(project.keyboard).unwrap()).unwrap();
+    definition(
+        &mut app,
+        Destination::Encoders,
+        Section::Encoders,
+        "Encoder 0",
+    );
+    let before = app.project.clone();
+    assignment(
+        &mut app,
+        BindingTarget::Sensor,
+        BindingEdit::Expression("&inc_dec_kp C_VOL_UP C_VOL_DN".into()),
+    );
+    let expected = format!(
+        "#include <dt-bindings/zmk/keys.h>\n{}",
+        before.zmk.as_ref().unwrap().source.replacen(
+            "<&rotate_custom 1 A>",
+            "<&inc_dec_kp C_VOL_UP C_VOL_DN>",
+            1
+        )
+    );
+    assert_eq!(app.project.zmk.as_ref().unwrap().source, expected);
+    app.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.project, before);
 }

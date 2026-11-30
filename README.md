@@ -1,5 +1,8 @@
 # Keyforge
 
+[![Version](https://img.shields.io/badge/version-v0.2.0-blue)](CHANGELOG.md)
+[![Release builds](https://github.com/ctrl-alt-adrian/keyforge/actions/workflows/release.yml/badge.svg)](https://github.com/ctrl-alt-adrian/keyforge/actions/workflows/release.yml)
+
 A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds.
 
 <img width="1425" height="872" alt="image" src="https://github.com/user-attachments/assets/26f45ee5-ee93-49da-a5a0-75055a43038c" />
@@ -38,6 +41,26 @@ cargo app --release
 ```
 
 The first run takes longer because Cargo has to compile the app and its dependencies.
+
+### Build locally
+
+Build a development executable without launching it:
+
+```sh
+cargo build-local
+```
+
+The executable is `frontends/gpui/target/debug/keyforge-gpui` (`.exe` on Windows).
+Use `cargo app` to run it. For an optimized build, use `cargo build-app`, then
+`cargo app --release` to run it. Both build commands use the checked-in lockfile.
+
+### Release and deployment
+
+See the [build and release instructions](docs/releasing.md) for native
+prerequisites, packaging and the release checklist. Pushing a matching `vX.Y.Z`
+tag for a reviewed commit on `main` triggers Linux, macOS and Windows builds.
+The workflow publishes checksummed archives to GitHub Releases after every
+platform succeeds. Branch pushes and pull requests do not trigger deployment.
 
 ## Usage
 

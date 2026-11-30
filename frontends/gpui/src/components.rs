@@ -241,7 +241,10 @@ pub fn key_preview(
 ) -> Div {
     let label = crate::keycap::for_binding(binding, layers, behaviors);
     let primary = if let Some(path) = label.primary.icon {
-        svg().path(path).size(px(22.)).into_any_element()
+        gpui_component::Icon::default()
+            .path(path)
+            .size(px(22.))
+            .into_any_element()
     } else {
         div()
             .text_size(px(18.))
@@ -294,16 +297,18 @@ pub fn key_preview(
                 })
                 .child(primary),
         )
-        .child(
-            div()
-                .text_size(px(9.))
-                .text_color(cx.theme().muted_foreground)
-                .max_w(px(46.))
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .overflow_hidden()
-                .child(label.secondary.text),
-        )
+        .when(!label.secondary.empty(), |preview| {
+            preview.child(
+                div()
+                    .text_size(px(9.))
+                    .text_color(cx.theme().muted_foreground)
+                    .max_w(px(46.))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(label.secondary.text),
+            )
+        })
 }
 pub fn build_status(status: BuildStatus, cx: &App) -> Div {
     let (text, color) = match status {

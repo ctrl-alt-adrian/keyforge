@@ -143,21 +143,35 @@ impl From<&Binding> for BindingDraft {
         };
         Self {
             behavior: binding.behavior(),
-            parameters: parameters.to_vec(),
+            parameters: parameters.into(),
             reference: None,
         }
     }
 }
 impl BindingDraft {
+    pub(crate) fn form(&self) -> crate::bindings::Form {
+        if let Some(reference) = &self.reference {
+            crate::bindings::Form {
+                reference: reference.clone(),
+                arguments: self.parameters.clone(),
+            }
+        } else {
+            let (reference, arguments) = crate::bindings::editing_parts(&self.source());
+            crate::bindings::Form {
+                reference,
+                arguments,
+            }
+        }
+    }
     pub fn source(&self) -> String {
         if let Some(reference) = &self.reference {
-            return std::iter::once(reference.clone())
-                .chain(self.parameters.clone())
+            return std::iter::once(reference.as_str())
+                .chain(self.parameters.iter().map(String::as_str))
                 .collect::<Vec<_>>()
                 .join(" ");
         }
         if self.behavior == Behavior::Custom {
-            self.parameters[0].clone()
+            self.parameters.first().cloned().unwrap_or_default()
         } else {
             self.preview()
         }
@@ -184,8 +198,20 @@ impl BindingDraft {
         if self.reference.is_some() {
             return crate::zmk::binding(&self.source());
         }
-        let first = self.parameters[0].trim().to_uppercase();
-        let second = self.parameters[1].trim().to_uppercase();
+        let first = self
+            .parameters
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_uppercase();
+        let second = self
+            .parameters
+            .get(1)
+            .map(String::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_uppercase();
         let layer = || {
             first
                 .parse::<usize>()
@@ -205,7 +231,12 @@ impl BindingDraft {
             Behavior::MomentaryLayer => Binding::MomentaryLayer(layer()?),
             Behavior::Transparent => Binding::Transparent,
             Behavior::None => Binding::None,
-            Behavior::Custom => crate::zmk::binding(&self.parameters[0])?,
+            Behavior::Custom => crate::zmk::binding(
+                self.parameters
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+            )?,
         })
     }
     pub fn preview(&self) -> String {

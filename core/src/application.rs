@@ -288,25 +288,28 @@ impl Application {
     pub fn selected_binding(&self) -> Option<&Binding> {
         self.binding(self.active_layer, self.selected_key?)
     }
+    pub(crate) fn binding_draft_pending(&self) -> bool {
+        self.draft
+            .as_ref()
+            .zip(self.selected_binding())
+            .is_some_and(|(draft, binding)| draft.binding().as_ref().ok() != Some(binding))
+    }
+    pub(crate) fn layer_name_pending(&self) -> bool {
+        self.layer_name_draft.as_ref().is_some_and(|draft| {
+            self.project
+                .keymap
+                .layers
+                .get(draft.layer.0)
+                .is_some_and(|layer| draft.name.trim() != layer.name)
+        })
+    }
     pub(crate) fn reset_draft(&mut self) {
         self.draft = self.selected_binding().map(BindingDraft::from);
     }
     pub fn binding_form(&self) -> Option<crate::bindings::Form> {
-        self.draft.as_ref().map(|draft| {
-            if let Some(reference) = &draft.reference {
-                crate::bindings::Form {
-                    reference: reference.clone(),
-                    arguments: draft.parameters.clone(),
-                }
-            } else {
-                let (reference, arguments) = crate::bindings::editing_parts(&draft.source());
-                crate::bindings::Form {
-                    reference,
-                    arguments,
-                }
-            }
-        })
+        self.draft.as_ref().map(BindingDraft::form)
     }
+
     fn set_binding_form(&mut self, form: crate::bindings::Form) {
         self.draft = Some(crate::bindings::draft(&form.reference, &form.arguments));
     }
@@ -317,23 +320,37 @@ impl Application {
         !self.redo.is_empty()
     }
     pub fn changes(&self) -> Vec<BindingChange> {
+        self.changed_bindings()
+            .map(|(layer, key, before, after)| BindingChange {
+                layer,
+                key,
+                before: before.clone(),
+                after: after.clone(),
+            })
+            .collect()
+    }
+    fn changed_bindings(&self) -> impl Iterator<Item = (LayerId, KeyPosition, &Binding, &Binding)> {
         self.project
             .keymap
             .layers
             .iter()
+            .zip(&self.original.layers)
             .enumerate()
-            .flat_map(|(l, layer)| {
-                layer.bindings.iter().enumerate().filter_map(move |(k, b)| {
-                    let before = self.original.layers.get(l)?.bindings.get(k)?;
-                    (before != b).then(|| BindingChange {
-                        layer: LayerId(l),
-                        key: KeyPosition(k),
-                        before: before.clone(),
-                        after: b.clone(),
+            .flat_map(|(layer, (after, before))| {
+                after
+                    .bindings
+                    .iter()
+                    .zip(&before.bindings)
+                    .enumerate()
+                    .filter_map(move |(key, (after, before))| {
+                        (before != after).then_some((
+                            LayerId(layer),
+                            KeyPosition(key),
+                            before,
+                            after,
+                        ))
                     })
-                })
             })
-            .collect()
     }
     pub fn modified(&self, layer: LayerId, key: KeyPosition) -> bool {
         self.binding(layer, key)
@@ -430,12 +447,7 @@ impl Application {
         Ok(())
     }
     pub fn dispatch(&mut self, command: Command) -> Result<()> {
-        let pending_binding = self.project.zmk.is_some()
-            && self
-                .draft
-                .as_ref()
-                .zip(self.selected_binding())
-                .is_some_and(|(draft, binding)| draft.binding().as_ref().ok() != Some(binding));
+        let pending_binding = self.project.zmk.is_some() && self.binding_draft_pending();
         let pending_nested_binding = self.nested_draft_invalid();
         let changes_selection = match &command {
             Command::SelectKey(key) => *key != self.selected_key,
@@ -461,12 +473,22 @@ impl Application {
                 "Finish or discard the invalid draft before changing selection".into(),
             ));
         }
-        if matches!(command, Command::Undo | Command::Redo)
-            && self.project.zmk.is_some()
-            && self.editor.as_ref().is_some_and(|draft| draft.dirty())
+        let abandons_definition = match &command {
+            Command::Undo | Command::Redo | Command::RevealDiagnostic { .. } => true,
+            Command::Navigate(destination) => {
+                !matches!(destination, Destination::Settings | Destination::Repository)
+                    && self.editor.as_ref().is_some_and(|draft| {
+                        crate::live::section(*destination) != Some(draft.section)
+                    })
+            }
+            _ => false,
+        };
+        if self.project.zmk.is_some()
+            && ((abandons_definition && self.editor.as_ref().is_some_and(|draft| draft.dirty()))
+                || (matches!(command, Command::Undo | Command::Redo) && self.layer_name_pending()))
         {
             return Err(Error::InvalidDocument(
-                "Finish or discard the invalid definition draft before undo or redo".into(),
+                "Finish or discard the invalid draft before changing context or history".into(),
             ));
         }
         let choose_argument = matches!(command, Command::ChooseBindingArgument { .. });
@@ -526,6 +548,11 @@ impl Application {
                 self.stage_definition();
             }
             Command::OpenSample => {
+                self.cancel_build();
+                self.connection.request += 1;
+                self.connection.busy = false;
+                self.source_save_build = None;
+                self.resume_local_build = false;
                 self.epoch += 1;
                 self.project = services::sample_project()?;
                 self.original = self.project.keymap.clone();
@@ -536,8 +563,9 @@ impl Application {
                 self.redo.clear();
                 self.draft = None;
                 self.layer_name_draft = None;
+                self.nested_draft = None;
+                self.editor = None;
                 self.validate();
-                self.cancel_build();
             }
             Command::RevealDiagnostic { layer, key } => {
                 if self.binding(layer, key).is_none() {
@@ -549,6 +577,9 @@ impl Application {
                 self.reset_draft();
             }
             Command::SelectLayer(layer) => {
+                if layer == self.active_layer && pending_binding {
+                    return Ok(());
+                }
                 if self
                     .editor
                     .as_ref()
@@ -596,36 +627,12 @@ impl Application {
                     .change_behavior(behavior);
             }
             Command::SetBindingBehavior(reference) => {
-                let catalog = crate::bindings::catalog(self.project.zmk.as_ref());
-                let spec = catalog
-                    .iter()
-                    .find(|s| s.reference == reference)
-                    .ok_or(Error::InvalidSelection)?;
-                let mut arguments = spec
-                    .parameters
-                    .iter()
-                    .map(|p| p.default.clone())
-                    .collect::<Vec<_>>();
-                if let Some(current) = self.binding_form()
-                    && let Some(previous) =
-                        catalog.iter().find(|s| s.reference == current.reference)
-                    && let Some(index) = previous
-                        .fields(&current.arguments)
-                        .iter()
-                        .rposition(|p| p.kind == crate::bindings::ParameterKind::KeyCode)
-                    && let Some(value) = current.arguments.get(index)
-                    && let Some(index) = spec
-                        .parameters
-                        .iter()
-                        .rposition(|p| p.kind == crate::bindings::ParameterKind::KeyCode)
-                {
-                    arguments[index] = value.clone();
-                }
-                let arguments = arguments[..spec.fields(&arguments).len()].to_vec();
-                self.set_binding_form(crate::bindings::Form {
-                    reference,
-                    arguments,
-                });
+                let mut form = self.binding_form().ok_or(Error::InvalidSelection)?;
+                form.change_behavior(
+                    &reference,
+                    &crate::bindings::catalog(self.project.zmk.as_ref()),
+                )?;
+                self.set_binding_form(form);
             }
             Command::SetRawBinding(value) => {
                 let draft = self.draft.as_mut().ok_or(Error::InvalidSelection)?;
@@ -635,71 +642,23 @@ impl Application {
             }
             Command::SetBindingArgument { index, value }
             | Command::ChooseBindingArgument { index, value } => {
-                let crate::bindings::Form {
-                    reference,
-                    mut arguments,
-                } = self.binding_form().ok_or(Error::InvalidSelection)?;
-                let catalog = crate::bindings::catalog(self.project.zmk.as_ref());
-                let spec = catalog
-                    .iter()
-                    .find(|s| s.reference == reference)
-                    .ok_or(Error::InvalidSelection)?;
-                let fields = spec.fields(&arguments);
-                let field = fields.get(index).ok_or(Error::InvalidSelection)?;
-                arguments.resize(fields.len(), String::new());
-                arguments[index] =
-                    if choose_argument && field.kind == crate::bindings::ParameterKind::KeyCode {
-                        crate::bindings::with_modifiers(
-                            &value,
-                            &crate::bindings::modifiers(&arguments[index]).1,
-                        )
-                    } else {
-                        value
-                    };
-                let fields = spec.fields(&arguments);
-                arguments.truncate(fields.len());
-                while arguments.len() < fields.len() {
-                    arguments.push(fields[arguments.len()].default.clone());
-                }
-                self.set_binding_form(crate::bindings::Form {
-                    reference,
-                    arguments,
-                });
+                let mut form = self.binding_form().ok_or(Error::InvalidSelection)?;
+                form.set_argument(
+                    index,
+                    value,
+                    choose_argument,
+                    &crate::bindings::catalog(self.project.zmk.as_ref()),
+                )?;
+                self.set_binding_form(form);
             }
             Command::ToggleBindingModifier { index, modifier } => {
-                if !crate::bindings::MODIFIER_FUNCTIONS
-                    .iter()
-                    .any(|(function, _)| *function == modifier)
-                {
-                    return Err(Error::InvalidSelection);
-                }
-                let crate::bindings::Form {
-                    reference,
-                    arguments,
-                } = self.binding_form().ok_or(Error::InvalidSelection)?;
-                let spec = crate::bindings::catalog(self.project.zmk.as_ref())
-                    .into_iter()
-                    .find(|s| s.reference == reference)
-                    .ok_or(Error::InvalidSelection)?;
-                if !spec
-                    .fields(&arguments)
-                    .get(index)
-                    .is_some_and(|p| p.kind == crate::bindings::ParameterKind::KeyCode)
-                {
-                    return Err(Error::InvalidSelection);
-                }
-                let (code, mut modifiers) = crate::bindings::modifiers(
-                    arguments.get(index).map(String::as_str).unwrap_or("A"),
-                );
-                if modifiers.contains(&modifier) {
-                    modifiers.retain(|m| m != &modifier);
-                } else {
-                    modifiers.push(modifier);
-                }
-                return self.dispatch(Command::SetBindingArgument {
+                let mut form = self.binding_form().ok_or(Error::InvalidSelection)?;
+                form.toggle_modifier(
                     index,
-                    value: crate::bindings::with_modifiers(&code, &modifiers),
-                });
+                    modifier,
+                    &crate::bindings::catalog(self.project.zmk.as_ref()),
+                )?;
+                self.set_binding_form(form);
             }
             Command::SetParameter { index, value } => {
                 let field = self
@@ -823,14 +782,6 @@ impl Application {
                 if self.project.zmk.is_none() && crate::live::section(destination).is_some() {
                     return Err(Error::InvalidDocument(
                         "Open a keymap to edit this workspace".into(),
-                    ));
-                }
-                if self.editor.as_ref().is_some_and(|draft| {
-                    draft.dirty() && crate::live::section(destination) != Some(draft.section)
-                }) && !matches!(destination, Destination::Settings | Destination::Repository)
-                {
-                    return Err(Error::InvalidDocument(
-                        "Complete or discard the invalid definition draft before changing workspaces".into(),
                     ));
                 }
                 self.destination = destination;
@@ -1061,7 +1012,7 @@ impl Application {
                 != self.saved_project.zmk.as_ref().map(|d| &d.source)
     }
     pub fn pending_count(&self) -> usize {
-        let keys = self.changes().len();
+        let keys = self.changed_bindings().count();
         keys.max(usize::from(self.has_changes()))
     }
     pub(crate) fn clear_history(&mut self) {
