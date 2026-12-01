@@ -5,7 +5,8 @@
 
 A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds.
 
-<img width="1425" height="872" alt="image" src="https://github.com/user-attachments/assets/26f45ee5-ee93-49da-a5a0-75055a43038c" />
+<img width="1536" height="1095" alt="image" src="https://github.com/user-attachments/assets/5c9d11e7-2b4f-4ea3-a235-3dfd5702b3bd" />
+
 
 
 ## Features
