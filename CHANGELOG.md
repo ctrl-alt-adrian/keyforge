@@ -9,6 +9,8 @@ by matching `vX.Y.Z` tags.
 
 ### Fixed
 
+- Package macOS and Windows ZIP archives when dependency notices have pre-1980 timestamps.
+
 - Preserve edits made while another keymap is loading, and retain invalid drafts
   when reselecting a layer or attempting destructive navigation.
 - Share modifier composition between legacy and live editors without duplicating
