@@ -127,7 +127,9 @@ def package(root, binary, target, output):
             with tarfile.open(archive, "x:gz") as bundle:
                 bundle.add(staging, arcname=name)
         else:
-            with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
+            # Cargo license files can carry epoch timestamps outside ZIP's range.
+            with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED,
+                                 strict_timestamps=False) as bundle:
                 for path in sorted(staging.rglob("*")):
                     bundle.write(path, path.relative_to(staging.parent))
     with archive.open("rb") as file:
