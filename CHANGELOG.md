@@ -5,6 +5,23 @@ by matching `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+## [0.2.1]
+
+### Added
+
+- Linux x86-64 Debian/RPM installers and AppImage packages with desktop integration.
+- Signed AppImage update archives that replace and restart the outer image.
+
+### Changed
+
+- Build Linux releases on Ubuntu 22.04 and reject executables requiring glibc newer than 2.35.
+- Keep the original signed Linux tar archive for existing portable installations.
+
+### Fixed
+
+- Use the host keyboard library to preserve Compose behavior on newer Linux desktops.
+- Keep cached packaging tools out of uploaded release artifacts.
+
 ## [0.2.0] - 2026-12-01
 
 ### Fixed

@@ -22,6 +22,11 @@ overrides the base directory. Cargo's checked-in aliases use `--locked`.
 
 ## Release checklist
 
+Linux builds use Ubuntu 22.04 and additionally generate `.deb`, `.rpm`,
+`.AppImage` and an AppImage update tar archive. The existing target-named tar
+archive remains for v0.2.0 updater compatibility. See [Linux packaging](linux-packaging.md).
+These installer additions are unreleased; they do not replace published v0.2.0 assets.
+
 1. Update both Cargo package versions and lockfiles, the README version badge
    and the matching `CHANGELOG.md` section.
 2. Run the checks in the canonical guide, including
@@ -32,8 +37,8 @@ overrides the base directory. Cargo's checked-in aliases use `--locked`.
    the owner authorizes release. Tagging and pushing are deployment actions.
 4. Watch **Actions → Release builds**. All four native builds must succeed
    before the workflow publishes the GitHub Release and SHA-256 sidecars.
-5. Download the intended platform archive and verify its checksum. Linux uses
-   tar.gz; macOS ARM64/Intel and Windows use zip. Update archives are signed;
+5. Download the intended platform package and verify its checksum. Linux offers
+   native installers, AppImage and portable tar.gz; macOS ARM64/Intel and Windows use zip. Update archives are signed;
    Apple notarization and Windows Authenticode signing are not configured.
    Native system prerequisites still apply.
 
@@ -42,4 +47,4 @@ records native prerequisites, packaging and checksum commands, validation,
 explicit tag/push commands and release failure handling.
 The [release workflow](../.github/workflows/release.yml) builds Linux, macOS and
 Windows artifacts only when a matching `vX.Y.Z` tag is pushed; no branch or PR
-build is triggered. The release badge has no result until the first tag build.
+build is triggered. The release badge reflects the latest tag build.

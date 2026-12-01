@@ -61,7 +61,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             extension: ''
           - runner: macos-15
@@ -96,14 +96,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ matrix.target }}-rust-1.100.0-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ matrix.runner }}-${{ matrix.target }}-rust-1.100.0-${{ hashFiles('**/Cargo.lock') }}
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake clang libclang-dev pkg-config \
             libssl-dev libfontconfig1-dev libfreetype6-dev libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev \
+            rpm dpkg-dev desktop-file-utils librsvg2-bin
       - name: Check Metal toolchain
         if: runner.os == 'macOS'
         run: |
@@ -136,6 +137,11 @@ jobs:
         env:
           BUILD_TARGET: ${{ matrix.target }}
           EXE_EXTENSION: ${{ matrix.extension }}
+      - name: Build Linux installers and AppImage update archive
+        if: runner.os == 'Linux'
+        run: python scripts/package_linux.py --binary "target/$BUILD_TARGET/release/keyforge-gpui" --tools "$RUNNER_TEMP/keyforge-linux-tools"
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
       - name: Install pinned archive signing tool
         run: cargo install zipsign --version 0.2.2 --locked --root "$RUNNER_TEMP/keyforge-signing-tools"
       - name: Sign and verify application update
@@ -150,10 +156,21 @@ jobs:
           fi
           python scripts/release.py sign --archive "$archive" \
             --zipsign "$RUNNER_TEMP/keyforge-signing-tools/bin/zipsign$EXE_EXTENSION"
+          if [ "$RUNNER_OS" = Linux ]; then
+            python scripts/release.py sign \
+              --archive "dist/Keyforge_${GITHUB_REF_NAME#v}_amd64.AppImage.tar.gz" \
+              --zipsign "$RUNNER_TEMP/keyforge-signing-tools/bin/zipsign"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: keyforge-${{ matrix.target }}
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+            dist/*.sha256
           if-no-files-found: error
           compression-level: 0
 

@@ -1,6 +1,7 @@
 //! Signed application updates, independent of the editor and GUI frameworks.
 use self_update::{backends::github, version::bump_is_greater};
 use std::{
+    path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
     time::Duration,
@@ -157,7 +158,7 @@ impl Updates {
     pub fn restart(&mut self) {
         if let State::Ready { error, .. } = &mut self.state {
             // Restore the saved session instead of replaying --open/--repository arguments.
-            match self_update::restart::restart_with(std::iter::empty::<String>()) {
+            match restart_application() {
                 Err(failure) => {
                     *error = Some(format!(
                         "Updated successfully, but restart failed: {failure}. Restart Keyforge to finish."
@@ -167,6 +168,32 @@ impl Updates {
             }
         }
     }
+}
+
+// AppImage mounts its payload read-only. Replace/restart the outer image, not /tmp/.mount_*.
+fn appimage_path() -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    } else {
+        None
+    }
+}
+
+fn restart_application() -> self_update::Result<std::convert::Infallible> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = appimage_path() {
+        std::process::Command::new(path)
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .env_remove("ARGV0")
+            .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+            .spawn()?;
+        // Let the old runtime release its mount/extraction directory after this process exits.
+        std::process::exit(0);
+    }
+    self_update::restart::restart_with(std::iter::empty::<String>())
 }
 
 fn updater() -> Result<github::Update, String> {
@@ -184,6 +211,9 @@ fn updater() -> Result<github::Update, String> {
 
 fn asset_name(version: &str) -> Result<String, String> {
     let target = self_update::get_target();
+    if target == "x86_64-unknown-linux-gnu" && appimage_path().is_some() {
+        return Ok(format!("Keyforge_{version}_amd64.AppImage.tar.gz"));
+    }
     let extension = match target {
         "x86_64-unknown-linux-gnu" => "tar.gz",
         "aarch64-apple-darwin" | "x86_64-apple-darwin" | "x86_64-pc-windows-msvc" => "zip",
@@ -270,6 +300,8 @@ fn install(offer: &Offer, sender: &SyncSender<Event>) -> Result<(), String> {
     let prefix = format!("keyforge-{}-{}", offer.version, self_update::get_target());
     let progress = sender.clone();
     let expected_version = format!("Keyforge {}", offer.version);
+    let image = appimage_path();
+    let verifying_image = image.is_some();
     let mut builder = github::Update::configure();
     builder
         .repo_owner("ctrl-alt-adrian")
@@ -281,6 +313,7 @@ fn install(offer: &Offer, sender: &SyncSender<Event>) -> Result<(), String> {
         .verifying_keys([PUBLIC_KEY])
         .timeout(Duration::from_secs(300))
         .no_confirm(true)
+        .check_install_path_writable(true)
         .show_output(false)
         .verify_binary(move |path| {
             let executable = if cfg!(target_os = "macos") {
@@ -288,7 +321,11 @@ fn install(offer: &Offer, sender: &SyncSender<Event>) -> Result<(), String> {
             } else {
                 path.to_path_buf()
             };
-            let mut child = std::process::Command::new(executable)
+            let mut command = std::process::Command::new(executable);
+            if verifying_image {
+                command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+            }
+            let mut child = command
                 .arg("--version")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -324,7 +361,11 @@ fn install(offer: &Offer, sender: &SyncSender<Event>) -> Result<(), String> {
             // Progress is expendable; terminal events use a blocking send on this worker.
             let _ = progress.try_send(Event::Progress(percent));
         });
-    if cfg!(target_os = "macos") {
+    if let Some(path) = image {
+        builder
+            .bin_install_path(path)
+            .bin_path_in_archive(format!("Keyforge_{}_amd64.AppImage", offer.version));
+    } else if cfg!(target_os = "macos") {
         builder.bundle_path_in_archive(format!("{prefix}/Keyforge.app"));
     } else {
         let binary = if cfg!(windows) {

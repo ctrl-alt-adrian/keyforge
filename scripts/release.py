@@ -83,6 +83,14 @@ def copy_notices(root, destination, target):
     (notices / "dependencies.json").write_text(json.dumps(dependencies, indent=2) + "\n", encoding="utf-8")
 
 
+def write_checksum(archive, *, replace=False):
+    with archive.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    checksum = archive.with_name(archive.name + ".sha256")
+    with checksum.open("w" if replace else "x", encoding="utf-8") as file:
+        file.write(f"{digest}  {archive.name}\n")
+
+
 def package(root, binary, target, output):
     version, _ = validate(root)
     if target not in TARGETS:
@@ -132,10 +140,7 @@ def package(root, binary, target, output):
                                  strict_timestamps=False) as bundle:
                 for path in sorted(staging.rglob("*")):
                     bundle.write(path, path.relative_to(staging.parent))
-    with archive.open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
-    with checksum.open("x", encoding="utf-8") as file:
-        file.write(f"{digest}  {archive.name}\n")
+    write_checksum(archive)
     return archive
 
 
@@ -157,10 +162,8 @@ def sign(archive, zipsign):
             file.write(raw)
         subprocess.run([str(zipsign), "sign", kind, str(archive), str(private)], check=True)
     subprocess.run([str(zipsign), "verify", kind, str(archive), str(ROOT / "core/update-public-key.pub")], check=True)
-    with archive.open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
     # Signing changes archive bytes; the sidecar must describe the signed artifact.
-    archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    write_checksum(archive, replace=True)
     print(f"Signed and verified {archive.name}")
 
 
