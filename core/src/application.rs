@@ -159,6 +159,7 @@ pub enum Command {
     SetAppearance(Appearance),
     SetReducedMotion(bool),
     SetLocalKeymapDirectory(Option<std::path::PathBuf>),
+    SkipApplicationUpdate,
     StartBuild {
         fail: bool,
     },
@@ -191,6 +192,7 @@ pub struct LayerNameDraft {
 }
 
 pub struct Application {
+    pub updates: crate::updates::Updates,
     pub(crate) nested_draft: Option<crate::editing::NestedDraft>,
     pub project: Project,
     pub original: Keymap,
@@ -231,6 +233,7 @@ impl Application {
         project.check_structure()?;
         let original = project.keymap.clone();
         let mut app = Self {
+            updates: Default::default(),
             nested_draft: None,
             saved_project: project.clone(),
             connection: crate::github::Connection::default(),
@@ -287,6 +290,11 @@ impl Application {
     }
     pub fn selected_binding(&self) -> Option<&Binding> {
         self.binding(self.active_layer, self.selected_key?)
+    }
+    pub fn update_notification(&self) -> Option<&crate::updates::Offer> {
+        self.updates.offer().filter(|offer| {
+            self.workspace.preferences.skipped_update_version.as_deref() != Some(&offer.version)
+        })
     }
     pub(crate) fn binding_draft_pending(&self) -> bool {
         self.draft
@@ -793,6 +801,23 @@ impl Application {
             Command::SetReducedMotion(reduced) => {
                 self.workspace.preferences.reduced_motion = reduced
             }
+            Command::SkipApplicationUpdate => {
+                let version = self
+                    .updates
+                    .offer()
+                    .ok_or(Error::InvalidSelection)?
+                    .version
+                    .clone();
+                let previous = self
+                    .workspace
+                    .preferences
+                    .skipped_update_version
+                    .replace(version);
+                if let Err(error) = self.persist_preferences() {
+                    self.workspace.preferences.skipped_update_version = previous;
+                    return Err(error);
+                }
+            }
             Command::SetLocalKeymapDirectory(directory) => {
                 let directory = directory.map(|path| path.canonicalize()).transpose()?;
                 if directory.as_ref().is_some_and(|path| !path.is_dir()) {
@@ -953,7 +978,8 @@ impl Application {
         self.diagnostics.len() + self.build.problems.len()
     }
     pub fn needs_poll(&self) -> bool {
-        self.build_environment.busy()
+        self.updates.busy()
+            || self.build_environment.busy()
             || self.connection.busy
             || self.build.status.active()
             || self.storage.as_ref().is_some_and(|w| w.pending > 0)
@@ -971,7 +997,8 @@ impl Application {
     }
     /// Nonblocking service completion delivery; call from the frontend event loop.
     pub fn poll(&mut self) -> bool {
-        let mut changed = self.poll_live();
+        let mut changed = self.updates.poll();
+        changed |= self.poll_live();
         if let Some(event) = self.clock.as_mut().and_then(BuildClock::poll) {
             self.receive_build(event);
             changed = true;

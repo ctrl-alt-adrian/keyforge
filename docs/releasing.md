@@ -1,5 +1,11 @@
 # Building and releasing Keyforge
 
+Release archives are signed for the in-app updater. The GitHub Actions secret
+`KEYFORGE_UPDATE_SIGNING_KEY` must match the committed
+[public key](../core/update-public-key.pub); signing and verification must pass
+before publication. See the canonical [application update guide](</home/adrian/Dropbox/keyforge/docs/features/application-updates.md>)
+for notification, installation and key-management details.
+
 Run these commands from the repository root:
 
 | Command | Result |
@@ -27,8 +33,9 @@ overrides the base directory. Cargo's checked-in aliases use `--locked`.
 4. Watch **Actions → Release builds**. All four native builds must succeed
    before the workflow publishes the GitHub Release and SHA-256 sidecars.
 5. Download the intended platform archive and verify its checksum. Linux uses
-   tar.gz; macOS ARM64/Intel and Windows use zip. macOS/Windows builds are
-   unsigned; native system prerequisites still apply.
+   tar.gz; macOS ARM64/Intel and Windows use zip. Update archives are signed;
+   Apple notarization and Windows Authenticode signing are not configured.
+   Native system prerequisites still apply.
 
 The canonical [release guide](</home/adrian/Dropbox/keyforge/docs/process/releases.md>)
 records native prerequisites, packaging and checksum commands, validation,

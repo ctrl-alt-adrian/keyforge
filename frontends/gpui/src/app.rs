@@ -65,6 +65,9 @@ pub struct Keyforge {
     >,
     pub(crate) closing_prompt: bool,
     pub(crate) closing_storage: bool,
+    pub(crate) close_action: crate::editor_controls::CloseAction,
+    pub(crate) dismissed_update: Option<String>,
+    pub(crate) update_notes_expanded: bool,
     pub(crate) build_setup_prompted: bool,
     polling: bool,
     pub(crate) build_output_list: ListState,
@@ -169,6 +172,9 @@ impl Keyforge {
             definition_choices: Default::default(),
             closing_prompt: false,
             closing_storage: false,
+            close_action: Default::default(),
+            dismissed_update: None,
+            update_notes_expanded: false,
             build_setup_prompted: true,
             polling: false,
             build_output_list: ListState::new(0, ListAlignment::Bottom, px(200.)),
@@ -189,10 +195,32 @@ impl Keyforge {
         app.sync_inputs(window, cx);
         app.sync_live_controls(window, cx);
         app.sync_build_output();
+        if keyforge_core::updates::INSTALL_SUPPORTED {
+            app.core.updates.check(true);
+            cx.spawn_in(window, async move |weak, cx| {
+                loop {
+                    Timer::after(keyforge_core::updates::CHECK_INTERVAL).await;
+                    if weak
+                        .update_in(cx, |this, window, cx| {
+                            this.core.updates.check(true);
+                            this.schedule_poll(window, cx);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         app.schedule_poll(window, cx);
         app
     }
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_locks_editor() {
+            return;
+        }
         if window.has_active_dialog(cx)
             && !matches!(
                 command,
@@ -201,6 +229,7 @@ impl Keyforge {
                     | Command::DismissBuildSetup
                     | Command::WindowResized { .. }
                     | Command::SetAppearance(_)
+                    | Command::SkipApplicationUpdate
             )
         {
             return;
@@ -241,6 +270,7 @@ impl Keyforge {
                 | Command::SetAppearance(_)
                 | Command::SetReducedMotion(_)
                 | Command::SetLocalKeymapDirectory(_)
+                | Command::SkipApplicationUpdate
                 | Command::CheckBuildEnvironment
                 | Command::PrepareBuildEnvironment
                 | Command::DismissBuildSetup
@@ -353,6 +383,7 @@ impl Keyforge {
         }
         self.schedule_poll(window, cx);
         self.present_build_setup(window, cx);
+        self.present_update(window, cx);
         cx.notify();
     }
     pub(crate) fn show_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,7 +411,7 @@ impl Keyforge {
             );
         }
     }
-    fn schedule_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn schedule_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.polling || !self.core.needs_poll() {
             return;
         }
@@ -398,9 +429,13 @@ impl Keyforge {
                                 this.sync_live_controls(window, cx);
                             }
                             this.sync_build_output();
+                            if this.core.updates.should_restart() {
+                                this.core.updates.restart();
+                            }
                             cx.notify();
                         }
                         this.present_build_setup(window, cx);
+                        this.present_update(window, cx);
                         this.polling = this.core.needs_poll();
                         this.polling
                     })
@@ -470,7 +505,15 @@ impl Render for Keyforge {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_panes(window, false);
         let t = cx.theme().clone();
-        let content = self.workspace(window, cx);
+        let content = if self.update_locks_editor() {
+            div()
+                .flex_1()
+                .p_6()
+                .child(self.update_panel(window, cx))
+                .into_any_element()
+        } else {
+            self.workspace(window, cx).into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -618,6 +661,7 @@ impl Render for Keyforge {
                 cx.listener(|this, _, _, _| this.pan = None),
             )
             .child(self.toolbar(window, cx))
+            .children(self.update_notice(cx))
             .child(content)
             .child(self.status_bar(cx))
             .children(gpui_component::Root::render_dialog_layer(window, cx))

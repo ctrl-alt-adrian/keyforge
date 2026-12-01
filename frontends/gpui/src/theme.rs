@@ -88,6 +88,7 @@ pub fn configure(preference: Appearance, window: Option<&mut Window>, cx: &mut A
     t.selection = rgb(selected).into();
     t.popover = rgb(surface).into();
     t.popover_foreground = rgb(text).into();
+    t.overlay = hsla(0., 0., 0., if mode.is_dark() { 0.6 } else { 0.3 });
     t.list = rgb(surface).into();
     t.list_hover = rgb(raised).into();
     t.list_active = rgb(selected).into();

@@ -136,6 +136,20 @@ jobs:
         env:
           BUILD_TARGET: ${{ matrix.target }}
           EXE_EXTENSION: ${{ matrix.extension }}
+      - name: Install pinned archive signing tool
+        run: cargo install zipsign --version 0.2.2 --locked --root "$RUNNER_TEMP/keyforge-signing-tools"
+      - name: Sign and verify application update
+        env:
+          KEYFORGE_UPDATE_SIGNING_KEY: ${{ secrets.KEYFORGE_UPDATE_SIGNING_KEY }}
+          BUILD_TARGET: ${{ matrix.target }}
+          EXE_EXTENSION: ${{ matrix.extension }}
+        run: |
+          archive="dist/keyforge-${GITHUB_REF_NAME#v}-$BUILD_TARGET.zip"
+          if [ "$RUNNER_OS" = Linux ]; then
+            archive="dist/keyforge-${GITHUB_REF_NAME#v}-$BUILD_TARGET.tar.gz"
+          fi
+          python scripts/release.py sign --archive "$archive" \
+            --zipsign "$RUNNER_TEMP/keyforge-signing-tools/bin/zipsign$EXE_EXTENSION"
       - uses: actions/upload-artifact@v7
         with:
           name: keyforge-${{ matrix.target }}

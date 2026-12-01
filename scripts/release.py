@@ -1,8 +1,10 @@
 """Validate release metadata and package an existing build; never publish or tag."""
 
 import argparse
+import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -135,6 +137,31 @@ def package(root, binary, target, output):
     return archive
 
 
+def sign(archive, zipsign):
+    archive = archive.resolve(strict=True)
+    zipsign = zipsign.resolve(strict=True)
+    key = os.environ.get("KEYFORGE_UPDATE_SIGNING_KEY", "")
+    if not key:
+        raise ValueError("KEYFORGE_UPDATE_SIGNING_KEY must be configured before release")
+    raw = base64.b64decode(key, validate=True)
+    if len(raw) != 64:
+        raise ValueError("The update signing key must decode to a 64-byte zipsign keypair")
+    kind = "tar" if archive.name.endswith(".tar.gz") else "zip" if archive.suffix == ".zip" else None
+    if kind is None:
+        raise ValueError("Only tar.gz and zip release archives can be signed")
+    with tempfile.TemporaryDirectory(prefix="keyforge-sign-") as temporary:
+        private = Path(temporary) / "private.key"
+        with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write(raw)
+        subprocess.run([str(zipsign), "sign", kind, str(archive), str(private)], check=True)
+    subprocess.run([str(zipsign), "verify", kind, str(archive), str(ROOT / "core/update-public-key.pub")], check=True)
+    with archive.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    # Signing changes archive bytes; the sidecar must describe the signed artifact.
+    archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    print(f"Signed and verified {archive.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -145,6 +172,9 @@ def main():
     bundle.add_argument("--binary", type=Path, required=True)
     bundle.add_argument("--target", choices=TARGETS, required=True)
     bundle.add_argument("--output", type=Path, default=ROOT / "dist")
+    signing = commands.add_parser("sign", help="Sign an archive and refresh its checksum")
+    signing.add_argument("--archive", type=Path, required=True)
+    signing.add_argument("--zipsign", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "validate":
@@ -152,8 +182,10 @@ def main():
             if args.notes_file:
                 args.notes_file.write_text(notes + "\n", encoding="utf-8")
             print(f"Release metadata matches v{version}")
-        else:
+        elif args.command == "package":
             print(package(ROOT, args.binary, args.target, args.output))
+        else:
+            sign(args.archive, args.zipsign)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release preparation: {error}\n")
 

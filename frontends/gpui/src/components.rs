@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme,
+    ActiveTheme, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants},
 };
 use keyforge_core::{Binding, BuildStatus};
@@ -169,6 +169,27 @@ pub fn confirmation(
                     ButtonVariant::Primary
                 })
                 .cancel_variant(ButtonVariant::Secondary),
+        )
+}
+
+/// Initial Enter dismisses a lifecycle prompt while its safe action has focus.
+pub(crate) fn confirmation_actions(
+    cancel_focus: FocusHandle,
+    on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .track_focus(&cancel_focus)
+        .key_context("KeyforgeCloseConfirmation")
+        .on_action(
+            move |_: &crate::actions::CloseConfirmationEnter, window, cx| {
+                cx.stop_propagation();
+                if cancel_focus.is_focused(window) {
+                    on_cancel(window, cx);
+                    window.close_dialog(cx);
+                }
+            },
         )
 }
 

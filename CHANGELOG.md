@@ -34,6 +34,10 @@ by matching `vX.Y.Z` tags.
 
 ### Added
 
+- Signed in-app application updates from GitHub Releases for Linux, Windows and
+  macOS, with automatic/manual checks and guarded installation/restart.
+- An update modal with Install, Skip this version and Install later actions;
+  skipped versions persist, and deferred offers remain available in Preferences.
 - `cargo build-app` for a locked local release build.
 - `cargo build-local` for a separate development build without launching.
 - Tag-only release builds for Linux x86_64, Windows x86_64, and macOS Apple

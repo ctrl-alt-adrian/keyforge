@@ -17,6 +17,13 @@ pub(crate) enum PathAction {
     LocalKeymapDirectory,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum CloseAction {
+    #[default]
+    Quit,
+    InstallUpdate,
+}
+
 impl Keyforge {
     pub(crate) fn install_live_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self._subscriptions.push(cx.subscribe_in(
@@ -390,6 +397,9 @@ impl Keyforge {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.update_locks_editor() {
+            return;
+        }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: matches!(action, PathAction::Open),
             directories: !matches!(action, PathAction::Open),
@@ -447,6 +457,9 @@ impl Keyforge {
         .detach();
     }
     pub(crate) fn save_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_locks_editor() {
+            return;
+        }
         self.build_setup_prompted = false;
         if self
             .core
@@ -489,10 +502,16 @@ impl Keyforge {
 
 impl Keyforge {
     pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.core.updates.installing() {
+            self.core.status = "Wait for the application update to finish before closing.".into();
+            cx.notify();
+            return false;
+        }
         if self.closing_prompt || self.closing_storage {
             return false;
         }
         if self.core.connection.busy {
+            self.close_action = CloseAction::Quit;
             self.core.status = "Wait for the current repository operation before closing.".into();
             cx.notify();
             return false;
@@ -501,11 +520,13 @@ impl Keyforge {
             self.core.build_environment,
             keyforge_core::build_environment::State::Installing { .. }
         ) {
+            self.close_action = CloseAction::Quit;
             self.core.status = "Wait for build environment setup before closing.".into();
             cx.notify();
             return false;
         }
         if self.core.build.status.active() {
+            self.close_action = CloseAction::Quit;
             self.core.status = "Cancel the running build before closing Keyforge.".into();
             cx.notify();
             return false;
@@ -526,7 +547,8 @@ impl Keyforge {
                         this.closing_storage = false;
                         this.core.poll();
                         if this.request_close(window, cx) {
-                            window.remove_window();
+                            let action = std::mem::take(&mut this.close_action);
+                            this.complete_close(action, window, cx);
                         } else {
                             cx.notify();
                         }
@@ -560,7 +582,10 @@ impl Keyforge {
         } else {
             "Discard unsaved changes?"
         };
-        let confirm_label = if storage_error.is_some() {
+        let updating = matches!(self.close_action, CloseAction::InstallUpdate);
+        let confirm_label = if updating {
+            "Discard and update"
+        } else if storage_error.is_some() {
             "Close anyway"
         } else {
             "Discard and close"
@@ -570,6 +595,7 @@ impl Keyforge {
         let dismiss_prompt = move |window: &mut Window, cx: &mut App| {
             let _ = close_view.update(cx, |this, cx| {
                 this.closing_prompt = false;
+                this.close_action = CloseAction::Quit;
                 this.focus.focus(window);
                 cx.notify();
             });
@@ -596,23 +622,7 @@ impl Keyforge {
                 let cancel_focus = cancel_focus.clone();
                 let cancel_prompt = cancel_prompt.clone();
                 vec![
-                    div()
-                        .flex()
-                        .gap_2()
-                        .track_focus(&cancel_focus)
-                        .key_context("KeyforgeCloseConfirmation")
-                        .on_action(
-                            move |_: &crate::actions::CloseConfirmationEnter, window, cx| {
-                                // The dialog's Enter binding otherwise confirms even
-                                // when Keep editing is focused. Focused buttons retain
-                                // their native key-up click; initial Enter cancels.
-                                cx.stop_propagation();
-                                if cancel_focus.is_focused(window) {
-                                    cancel_prompt(window, cx);
-                                    window.close_dialog(cx);
-                                }
-                            },
-                        )
+                    crate::components::confirmation_actions(cancel_focus, cancel_prompt)
                         .child(cancel(window, cx))
                         .child(ok(window, cx)),
                 ]
@@ -620,13 +630,33 @@ impl Keyforge {
             .on_ok(move |_, window, cx| {
                 let _ = confirm_view.update(cx, |this, cx| {
                     this.closing_prompt = false;
-                    cx.defer_in(window, |_, window, _| window.remove_window());
+                    let action = std::mem::take(&mut this.close_action);
+                    let view = cx.entity().downgrade();
+                    cx.defer_in(window, move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.complete_close(action, window, cx));
+                    });
                 });
                 true
             })
             .on_close(move |_, window, cx| dismiss_prompt(window, cx))
         });
-        dialog_focus.focus(window);
+        window.on_next_frame(move |window, _| dialog_focus.focus(window));
         false
+    }
+    pub(crate) fn complete_close(
+        &mut self,
+        action: CloseAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CloseAction::Quit => window.remove_window(),
+            CloseAction::InstallUpdate => {
+                self.focus.focus(window);
+                self.core.updates.install();
+                self.schedule_poll(window, cx);
+                cx.notify();
+            }
+        }
     }
 }

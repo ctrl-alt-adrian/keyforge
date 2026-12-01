@@ -81,13 +81,13 @@ pub fn export_artifact(source: &Path, directory: &Path) -> Result<PathBuf> {
     output.sync_all()?;
     Ok(target)
 }
-fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     let parent = path
         .parent()
         .ok_or_else(|| Error::InvalidDocument("Missing storage parent".into()))?;
     fs::create_dir_all(parent)?;
-    // Same-directory temporary file; serialize writes through the worker.
+    // Same-directory temporary file; each owning worker serializes its writes.
     let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let mut file = fs::File::create(&temporary)?;
     file.write_all(&bytes)?;
