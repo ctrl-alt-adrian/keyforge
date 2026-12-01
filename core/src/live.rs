@@ -120,19 +120,9 @@ impl Application {
     }
     pub fn has_unapplied_draft(&self) -> bool {
         self.nested_draft_invalid()
-            || self.layer_name_draft.as_ref().is_some_and(|d| {
-                self.project
-                    .keymap
-                    .layers
-                    .get(d.layer.0)
-                    .is_some_and(|layer| d.name.trim() != layer.name)
-            })
+            || self.layer_name_pending()
             || self.editor.as_ref().is_some_and(|d| d.dirty())
-            || self
-                .draft
-                .as_ref()
-                .zip(self.selected_binding())
-                .is_some_and(|(d, b)| d.binding().as_ref().ok() != Some(b))
+            || self.binding_draft_pending()
     }
     pub(crate) fn dispatch_live(&mut self, command: &Command) -> Result<bool> {
         let stage_definition = matches!(
@@ -156,6 +146,9 @@ impl Application {
                     | Command::RemoveMacroStep(_)
                     | Command::MoveMacroStep { .. }
                     | Command::SetMacroExpression { .. }
+                    | Command::ToggleEditorLayer { .. }
+                    | Command::ToggleComboPosition(_)
+                    | Command::DeleteDefinition
             )
         {
             return Err(Error::InvalidDocument(
@@ -240,15 +233,7 @@ impl Application {
                         "Open a configuration before renaming a layer".into(),
                     ));
                 }
-                if self.layer_name_draft.as_ref().is_some_and(|d| {
-                    d.layer != *layer
-                        && self
-                            .project
-                            .keymap
-                            .layers
-                            .get(d.layer.0)
-                            .is_some_and(|l| d.name.trim() != l.name)
-                }) {
+                if self.layer_name_pending() {
                     return Err(Error::InvalidDocument(
                         "Finish or cancel the current layer name first".into(),
                     ));
@@ -525,32 +510,7 @@ impl Application {
                 .as_mut()
                 .ok_or(Error::InvalidSelection)?
                 .move_step(*index, *delta)?,
-            Command::ApplyDefinition => {
-                let draft = self.editor.as_ref().ok_or(Error::InvalidSelection)?.clone();
-                if !draft.dirty() {
-                    return Ok(true);
-                }
-                let doc = editor::apply(&self.project, &draft)?;
-                let before = self.project.clone();
-                self.project.keymap.layers = doc.layers()?;
-                self.project.zmk = Some(doc);
-                self.record_edit(before);
-                self.validate();
-                self.reset_draft();
-                let selected = editor::entries(&self.project, draft.section, self.active_layer.0)
-                    .ok()
-                    .and_then(|entries| {
-                        entries
-                            .into_iter()
-                            .find(|e| e.name == draft.get("name").trim())
-                            .map(|e| e.id)
-                    })
-                    .or(draft.node.clone());
-                self.editor = selected.and_then(|id| {
-                    editor::draft(&self.project, draft.section, Some(&id), self.active_layer.0).ok()
-                });
-                self.status = "Definition staged. Save to update the configuration.".into();
-            }
+            Command::ApplyDefinition => self.apply_definition()?,
             Command::RevertDefinition => {
                 self.nested_draft = None;
                 if self.editor.as_ref().is_some_and(|d| d.node.is_none()) {
@@ -696,21 +656,7 @@ impl Application {
         };
         let path = path.clone();
         let source = saved_source.clone();
-        self.next_build += 1;
-        self.build = Build {
-            id: self.next_build,
-            status: BuildStatus::Queued,
-            progress: 0,
-            output: vec![],
-            artifacts: vec![],
-            problems: vec![],
-            current_target: None,
-        };
-        self.workflow_run = None;
-        self.local_firmware = None;
-        self.workspace.preferences.bottom.visible = true;
-        self.workspace.preferences.bottom_tab = crate::BottomTab::BuildOutput;
-        self.persist_preferences()?;
+        self.queue_build(vec![])?;
         self.live_service.submit(
             self.connection.request,
             Request::LocalBuild {
@@ -722,7 +668,7 @@ impl Application {
         Ok(())
     }
     pub(crate) fn start_live_build(&mut self, dispatch: bool) -> Result<()> {
-        if self.connection.busy {
+        if self.connection.busy || self.build.status.active() {
             return Err(Error::InvalidDocument(
                 "Wait for the repository operation to finish".into(),
             ));
@@ -737,29 +683,14 @@ impl Application {
         if !matches!(origin, Origin::GitHub { .. }) {
             return Err(Error::InvalidDocument("Local keymaps save to disk. GitHub firmware builds require a connected repository.".into()));
         }
-        self.cancel_build();
-        self.next_build += 1;
-        self.build = Build {
-            id: self.next_build,
-            status: BuildStatus::Queued,
-            progress: 0,
-            output: vec![
-                if dispatch {
-                    "Starting the selected GitHub workflow…"
-                } else {
-                    "Keymap committed. Waiting for its firmware workflow…"
-                }
-                .into(),
-            ],
-            artifacts: vec![],
-            problems: vec![],
-            current_target: None,
-        };
-        self.workflow_run = None;
-        self.local_firmware = None;
-        self.workspace.preferences.bottom.visible = true;
-        self.workspace.preferences.bottom_tab = crate::BottomTab::BuildOutput;
-        self.persist_preferences()?;
+        self.queue_build(vec![
+            if dispatch {
+                "Starting the selected GitHub workflow…"
+            } else {
+                "Keymap committed. Waiting for its firmware workflow…"
+            }
+            .into(),
+        ])?;
         self.live_service.submit(
             self.connection.request,
             Request::Build {
@@ -768,6 +699,25 @@ impl Application {
                 operation: self.next_build,
             },
         );
+        Ok(())
+    }
+    fn queue_build(&mut self, output: Vec<String>) -> Result<()> {
+        self.workspace.preferences.bottom.visible = true;
+        self.workspace.preferences.bottom_tab = crate::BottomTab::BuildOutput;
+        // Finish fallible preparation before making the operation active.
+        self.persist_preferences()?;
+        self.next_build += 1;
+        self.build = Build {
+            id: self.next_build,
+            status: BuildStatus::Queued,
+            progress: 0,
+            output,
+            artifacts: vec![],
+            problems: vec![],
+            current_target: None,
+        };
+        self.workflow_run = None;
+        self.local_firmware = None;
         Ok(())
     }
     fn cache_source(&mut self) {
@@ -899,6 +849,9 @@ impl Application {
                         self.status = self.connection.message.clone();
                     }
                     Reply::Open(document) => {
+                        // Loading runs in the background while editing remains available.
+                        // Reuse the submission guard before replacing newer workspace state.
+                        self.can_open_source()?;
                         self.resume_local_build = false;
                         let project = document.project(self.project.keyboard.clone())?;
                         self.cancel_build();
@@ -910,6 +863,7 @@ impl Application {
                         self.active_layer = LayerId(0);
                         self.selected_key = None;
                         self.draft = None;
+                        self.nested_draft = None;
                         self.layer_name_draft = None;
                         self.editor = None;
                         self.destination = Destination::Keymap;

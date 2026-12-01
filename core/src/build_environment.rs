@@ -4,7 +4,6 @@ use crate::{
     local_build::IMAGE,
 };
 use std::{
-    io::{BufRead, BufReader},
     process::{Command, Stdio},
     sync::mpsc::Sender,
     thread,
@@ -170,24 +169,24 @@ pub fn prepare(generation: u64, request: u64, sender: &Sender<Event>) {
             let sender = sender.clone();
             let engine = engine.clone();
             readers.push(thread::spawn(move || {
-                for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                    let _ = sender.send(Event {
-                        request,
-                        reply: Reply::BuildEnvironment {
-                            generation,
-                            state: State::Installing {
-                                engine: engine.clone(),
+                crate::services::read_process_lines(stream, |line| {
+                    sender
+                        .send(Event {
+                            request,
+                            reply: Reply::BuildEnvironment {
+                                generation,
+                                state: State::Installing {
+                                    engine: engine.clone(),
+                                },
+                                line,
                             },
-                            line,
-                        },
-                    });
-                }
+                        })
+                        .is_ok()
+                })
             }));
         }
         let status = child.wait()?;
-        for reader in readers {
-            let _ = reader.join();
-        }
+        crate::services::finish_process_output(readers)?;
         Ok(status.success())
     })();
     match result {

@@ -10,6 +10,17 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 pub type Choices = SelectState<SearchableVec<String>>;
 
+/// A control and its subscription have the same lifetime. Removed definition
+/// fields release both while surviving field IDs keep focus and selection.
+pub(crate) struct DefinitionControl<T: 'static> {
+    pub state: Entity<T>,
+    pub _subscription: Subscription,
+}
+pub(crate) struct BindingDisplay {
+    pub summary: String,
+    pub spans: Vec<std::ops::Range<usize>>,
+}
+
 pub struct Keyforge {
     pub core: Core,
     pub camera: Camera,
@@ -44,15 +55,19 @@ pub struct Keyforge {
     pub(crate) repository_input: Entity<InputState>,
     pub(crate) layer_name_input: Entity<InputState>,
     pub(crate) repository_choices: [Entity<Choices>; 4],
-    pub(crate) definition_inputs: std::collections::BTreeMap<String, Entity<InputState>>,
+    pub(crate) definition_inputs: std::collections::BTreeMap<String, DefinitionControl<InputState>>,
     pub(crate) definition_records: Vec<keyforge_core::editor::Entry>,
     pub(crate) definition_kind: String,
-    pub(crate) definition_summaries: std::collections::BTreeMap<String, String>,
-    pub(crate) definition_choices:
-        std::collections::BTreeMap<String, Entity<crate::binding_controls::BindingChoices>>,
-    controls_dirty: bool,
+    pub(crate) definition_bindings: std::collections::BTreeMap<String, BindingDisplay>,
+    pub(crate) definition_choices: std::collections::BTreeMap<
+        String,
+        DefinitionControl<crate::binding_controls::BindingChoices>,
+    >,
     pub(crate) closing_prompt: bool,
     pub(crate) closing_storage: bool,
+    pub(crate) close_action: crate::editor_controls::CloseAction,
+    pub(crate) dismissed_update: Option<String>,
+    pub(crate) update_notes_expanded: bool,
     pub(crate) build_setup_prompted: bool,
     polling: bool,
     pub(crate) build_output_list: ListState,
@@ -153,11 +168,13 @@ impl Keyforge {
             definition_inputs: Default::default(),
             definition_records: Vec::new(),
             definition_kind: String::new(),
-            definition_summaries: Default::default(),
+            definition_bindings: Default::default(),
             definition_choices: Default::default(),
-            controls_dirty: true,
             closing_prompt: false,
             closing_storage: false,
+            close_action: Default::default(),
+            dismissed_update: None,
+            update_notes_expanded: false,
             build_setup_prompted: true,
             polling: false,
             build_output_list: ListState::new(0, ListAlignment::Bottom, px(200.)),
@@ -177,12 +194,33 @@ impl Keyforge {
         app.install_live_controls(window, cx);
         app.sync_inputs(window, cx);
         app.sync_live_controls(window, cx);
-        app.controls_dirty = false;
         app.sync_build_output();
+        if keyforge_core::updates::INSTALL_SUPPORTED {
+            app.core.updates.check(true);
+            cx.spawn_in(window, async move |weak, cx| {
+                loop {
+                    Timer::after(keyforge_core::updates::CHECK_INTERVAL).await;
+                    if weak
+                        .update_in(cx, |this, window, cx| {
+                            this.core.updates.check(true);
+                            this.schedule_poll(window, cx);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         app.schedule_poll(window, cx);
         app
     }
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_locks_editor() {
+            return;
+        }
         if window.has_active_dialog(cx)
             && !matches!(
                 command,
@@ -191,6 +229,7 @@ impl Keyforge {
                     | Command::DismissBuildSetup
                     | Command::WindowResized { .. }
                     | Command::SetAppearance(_)
+                    | Command::SkipApplicationUpdate
             )
         {
             return;
@@ -214,6 +253,33 @@ impl Keyforge {
                 | Command::OpenDefinition(_)
         );
         let old_selection = (self.core.active_layer, self.core.selected_key);
+        let inspect_selection = matches!(
+            command,
+            Command::SelectKey(Some(_))
+                | Command::NavigateKey { .. }
+                | Command::RevealDiagnostic { .. }
+        );
+        let refresh_controls = !matches!(
+            command,
+            Command::TogglePane(_)
+                | Command::ResizePane { .. }
+                | Command::ToggleFocusMode
+                | Command::ResetWorkspaceLayout
+                | Command::SelectBottomTab(_)
+                | Command::WindowResized { .. }
+                | Command::SetAppearance(_)
+                | Command::SetReducedMotion(_)
+                | Command::SetLocalKeymapDirectory(_)
+                | Command::SkipApplicationUpdate
+                | Command::CheckBuildEnvironment
+                | Command::PrepareBuildEnvironment
+                | Command::DismissBuildSetup
+                | Command::CancelBuild
+                | Command::BuildResult(_)
+                | Command::ValidateDocument
+                | Command::ExportArtifact { .. }
+                | Command::DownloadArtifacts(_)
+        );
         let pane_transition = matches!(command, Command::TogglePane(_) | Command::ToggleFocusMode);
         let appearance_change = matches!(command, Command::SetAppearance(_));
         let motion_change = matches!(command, Command::SetReducedMotion(_));
@@ -234,7 +300,32 @@ impl Keyforge {
             self.core.selected_key,
             self.core.editor.as_ref().and_then(|d| d.node.clone()),
         );
-        if changes_context && old_context != new_context {
+        if old_context.0 != new_context.0 {
+            // The previously focused input may no longer be mounted after
+            // navigation. Keep workspace shortcuts reachable on the new screen.
+            self.focus.focus(window);
+        }
+        let auxiliary = matches!(
+            self.core.destination,
+            keyforge_core::Destination::Settings | keyforge_core::Destination::Repository
+        );
+        let returning_to_editor = matches!(
+            old_context.0,
+            keyforge_core::Destination::Settings | keyforge_core::Destination::Repository
+        ) && old_context.1 == new_context.1
+            && old_context.2 == new_context.2
+            && old_context.3 == new_context.3
+            && if self.core.destination == keyforge_core::Destination::Keymap {
+                self.binding_target == keyforge_core::editing::BindingTarget::Key
+            } else {
+                keyforge_core::live::section(self.core.destination).is_some_and(|section| {
+                    self.core
+                        .editor
+                        .as_ref()
+                        .is_some_and(|draft| draft.section == section)
+                })
+            };
+        if changes_context && old_context != new_context && !auxiliary && !returning_to_editor {
             self.binding_target = match self.core.destination {
                 keyforge_core::Destination::Combos => {
                     keyforge_core::editing::BindingTarget::Field {
@@ -279,13 +370,29 @@ impl Keyforge {
                 self.focus.focus(window);
             }
         }
+        if inspect_selection
+            && self.core.destination == keyforge_core::Destination::Keymap
+            && self.core.selected_key.is_some()
+        {
+            self.show_pane(Pane::Right, window, cx);
+        }
         self.sync_panes(window, pane_transition);
-        self.sync_inputs(window, cx);
-        self.sync_live_controls(window, cx);
-        self.controls_dirty = false;
+        if refresh_controls {
+            self.sync_inputs(window, cx);
+            self.sync_live_controls(window, cx);
+        }
         self.schedule_poll(window, cx);
         self.present_build_setup(window, cx);
+        self.present_update(window, cx);
         cx.notify();
+    }
+    pub(crate) fn show_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        if self.core.workspace.focus_mode {
+            self.command(Command::ToggleFocusMode, window, cx);
+        }
+        if !self.core.workspace.visible(pane) {
+            self.command(Command::TogglePane(pane), window, cx);
+        }
     }
     pub(crate) fn sync_panes(&mut self, window: &Window, animate: bool) {
         let viewport = window.viewport_size();
@@ -304,7 +411,7 @@ impl Keyforge {
             );
         }
     }
-    fn schedule_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn schedule_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.polling || !self.core.needs_poll() {
             return;
         }
@@ -317,11 +424,18 @@ impl Keyforge {
                         let repository_busy = this.core.connection.busy;
                         if this.core.poll() {
                             // Log/progress events do not change editor controls.
-                            this.controls_dirty |= repository_busy && !this.core.connection.busy;
+                            if repository_busy && !this.core.connection.busy {
+                                this.sync_inputs(window, cx);
+                                this.sync_live_controls(window, cx);
+                            }
                             this.sync_build_output();
+                            if this.core.updates.should_restart() {
+                                this.core.updates.restart();
+                            }
                             cx.notify();
                         }
                         this.present_build_setup(window, cx);
+                        this.present_update(window, cx);
                         this.polling = this.core.needs_poll();
                         this.polling
                     })
@@ -389,14 +503,17 @@ impl Keyforge {
 
 impl Render for Keyforge {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.controls_dirty {
-            self.sync_inputs(window, cx);
-            self.sync_live_controls(window, cx);
-            self.controls_dirty = false;
-        }
         self.sync_panes(window, false);
         let t = cx.theme().clone();
-        let content = self.workspace(window, cx);
+        let content = if self.update_locks_editor() {
+            div()
+                .flex_1()
+                .p_6()
+                .child(self.update_panel(window, cx))
+                .into_any_element()
+        } else {
+            self.workspace(window, cx).into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -544,6 +661,7 @@ impl Render for Keyforge {
                 cx.listener(|this, _, _, _| this.pan = None),
             )
             .child(self.toolbar(window, cx))
+            .children(self.update_notice(cx))
             .child(content)
             .child(self.status_bar(cx))
             .children(gpui_component::Root::render_dialog_layer(window, cx))

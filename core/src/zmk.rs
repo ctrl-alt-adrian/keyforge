@@ -534,6 +534,10 @@ impl Document {
             prop.value.start + span.start..prop.value.start + span.end,
             value,
         );
+        self.ensure_binding_headers(value);
+        Ok(())
+    }
+    pub(crate) fn ensure_binding_headers(&mut self, value: &str) {
         for header in crate::bindings::headers(value) {
             let header = format!("dt-bindings/zmk/{header}");
             if !self
@@ -544,7 +548,6 @@ impl Document {
                 self.source.insert_str(0, &format!("#include <{header}>\n"));
             }
         }
-        Ok(())
     }
     pub fn set_properties(
         &mut self,

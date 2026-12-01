@@ -922,6 +922,16 @@ pub fn apply(project: &Project, draft: &Draft) -> Result<Document> {
             matches!(draft.section, Section::Macros | Section::Behaviors),
         )?;
     }
+    for field in &draft.fields {
+        let binding_field = matches!(field.kind, Kind::Binding | Kind::Bindings);
+        let sequence_group =
+            draft.section == Section::Macros && field.id.starts_with("step-bindings-");
+        if binding_field && (new || field.changed() || (sequence_group && draft.sequence_changed)) {
+            for span in zmk::binding_spans(&field.value)? {
+                doc.ensure_binding_headers(&field.value[span]);
+            }
+        }
+    }
     doc.layers()?;
     Ok(doc)
 }

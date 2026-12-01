@@ -15,6 +15,111 @@ impl Form {
     pub fn source(&self) -> String {
         draft(&self.reference, &self.arguments).source()
     }
+    pub(crate) fn change_behavior(
+        &mut self,
+        reference: &str,
+        catalog: &[BehaviorSpec],
+    ) -> Result<()> {
+        let spec = catalog
+            .iter()
+            .find(|spec| spec.reference == reference)
+            .ok_or(Error::InvalidSelection)?;
+        let tap = catalog
+            .iter()
+            .find(|spec| spec.reference == self.reference)
+            .and_then(|spec| {
+                spec.fields(&self.arguments)
+                    .iter()
+                    .rposition(|field| field.kind == ParameterKind::KeyCode)
+            })
+            .and_then(|index| self.arguments.get(index))
+            .cloned();
+        self.reference = reference.into();
+        self.arguments = spec
+            .parameters
+            .iter()
+            .map(|field| field.default.clone())
+            .collect();
+        if let Some(tap) = tap
+            && let Some(index) = spec
+                .parameters
+                .iter()
+                .rposition(|field| field.kind == ParameterKind::KeyCode)
+        {
+            self.arguments[index] = tap;
+        }
+        self.arguments.truncate(spec.fields(&self.arguments).len());
+        Ok(())
+    }
+    pub(crate) fn set_argument(
+        &mut self,
+        index: usize,
+        value: String,
+        selected: bool,
+        catalog: &[BehaviorSpec],
+    ) -> Result<()> {
+        let spec = catalog
+            .iter()
+            .find(|spec| spec.reference == self.reference)
+            .ok_or(Error::InvalidSelection)?;
+        let fields = spec.fields(&self.arguments);
+        let field = fields.get(index).ok_or(Error::InvalidSelection)?;
+        self.arguments.resize(fields.len(), String::new());
+        self.arguments[index] = if selected && field.kind == ParameterKind::KeyCode {
+            let intrinsic = intrinsic_modifiers(&value);
+            let modifiers = modifiers(&self.arguments[index])
+                .1
+                .into_iter()
+                .filter(|modifier| !intrinsic.contains(modifier))
+                .collect::<Vec<_>>();
+            with_modifiers(&value, &modifiers)
+        } else {
+            value
+        };
+        let fields = spec.fields(&self.arguments);
+        self.arguments.truncate(fields.len());
+        while self.arguments.len() < fields.len() {
+            self.arguments
+                .push(fields[self.arguments.len()].default.clone());
+        }
+        Ok(())
+    }
+    pub(crate) fn toggle_modifier(
+        &mut self,
+        index: usize,
+        modifier: String,
+        catalog: &[BehaviorSpec],
+    ) -> Result<()> {
+        let spec = catalog
+            .iter()
+            .find(|spec| spec.reference == self.reference)
+            .ok_or(Error::InvalidSelection)?;
+        if !spec
+            .fields(&self.arguments)
+            .get(index)
+            .is_some_and(|field| field.kind == ParameterKind::KeyCode)
+            || !MODIFIER_FUNCTIONS
+                .iter()
+                .any(|(function, _)| *function == modifier)
+        {
+            return Err(Error::InvalidSelection);
+        }
+        let value = self
+            .arguments
+            .get_mut(index)
+            .ok_or(Error::InvalidSelection)?;
+        let (base, mut modifiers) = modifiers(value);
+        if intrinsic_modifiers(&base).contains(&modifier) {
+            return Ok(());
+        }
+        if modifiers.contains(&modifier) {
+            modifiers.retain(|current| current != &modifier);
+        } else {
+            modifiers.push(modifier);
+        }
+        *value = with_modifiers(&base, &modifiers);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

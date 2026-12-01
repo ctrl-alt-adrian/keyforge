@@ -13,11 +13,19 @@ mod keycap;
 mod motion;
 mod parameter_picker;
 mod theme;
+mod updates;
 mod workspace;
 
 use gpui::{prelude::*, *};
 
 fn main() {
+    if std::env::args_os()
+        .skip(1)
+        .any(|argument| argument == "--version")
+    {
+        println!("Keyforge {}", keyforge_core::updates::VERSION);
+        return;
+    }
     Application::new()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
@@ -77,7 +85,14 @@ fn main() {
                         weak.update(cx, |this, cx| this.request_close(window, cx))
                             .unwrap_or(true)
                     });
-                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                    let root = cx.new(|cx| gpui_component::Root::new(view.clone(), window, cx));
+                    view.update(cx, |this, cx| {
+                        let subscription = cx.observe_in(&root, window, |this, _, window, cx| {
+                            this.present_update(window, cx);
+                        });
+                        this._subscriptions.push(subscription);
+                    });
+                    root
                 },
             )
             .expect("Unable to open GPUI window");

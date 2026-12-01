@@ -1,7 +1,7 @@
 //! Contextual binding edits share one parser, metadata model and transaction path.
 use crate::{
     Application, BindingDraft, Command, Error, Result, Severity,
-    bindings::{self, Form, ParameterKind},
+    bindings::{self, Form},
     editor, zmk,
 };
 
@@ -62,13 +62,8 @@ impl Application {
                 .filter(|d| d.target == *target)
                 .map(|d| &d.draft)
         };
-        if let Some(draft) = draft
-            && let Some(reference) = &draft.reference
-        {
-            return Some(Form {
-                reference: reference.clone(),
-                arguments: draft.parameters.clone(),
-            });
+        if let Some(draft) = draft {
+            return Some(draft.form());
         }
         self.assignment_source(target).map(|source| {
             let (reference, arguments) = bindings::editing_parts(&source);
@@ -143,30 +138,7 @@ impl Application {
                 reference: None,
             },
             BindingEdit::Behavior(reference) => {
-                let spec = catalog
-                    .iter()
-                    .find(|spec| spec.reference == reference)
-                    .ok_or(Error::InvalidSelection)?;
-                let previous = catalog.iter().find(|spec| spec.reference == form.reference);
-                let tap = previous
-                    .and_then(|spec| {
-                        spec.fields(&form.arguments)
-                            .iter()
-                            .rposition(|p| p.kind == ParameterKind::KeyCode)
-                    })
-                    .and_then(|index| form.arguments.get(index))
-                    .cloned();
-                form.reference = reference;
-                form.arguments = spec.parameters.iter().map(|p| p.default.clone()).collect();
-                if let Some(tap) = tap
-                    && let Some(index) = spec
-                        .parameters
-                        .iter()
-                        .rposition(|p| p.kind == ParameterKind::KeyCode)
-                {
-                    form.arguments[index] = tap;
-                }
-                form.arguments.truncate(spec.fields(&form.arguments).len());
+                form.change_behavior(&reference, &catalog)?;
                 if matches!(target, BindingTarget::Child { .. }) {
                     form.arguments.clear();
                 }
@@ -177,57 +149,11 @@ impl Application {
                 value,
                 selected,
             } => {
-                let spec = catalog
-                    .iter()
-                    .find(|spec| spec.reference == form.reference)
-                    .ok_or(Error::InvalidSelection)?;
-                let fields = spec.fields(&form.arguments);
-                let field = fields.get(index).ok_or(Error::InvalidSelection)?;
-                form.arguments.resize(fields.len(), String::new());
-                form.arguments[index] = if selected && field.kind == ParameterKind::KeyCode {
-                    let modifiers = bindings::modifiers(&form.arguments[index])
-                        .1
-                        .into_iter()
-                        .filter(|m| !bindings::intrinsic_modifiers(&value).contains(m))
-                        .collect::<Vec<_>>();
-                    bindings::with_modifiers(&value, &modifiers)
-                } else {
-                    value
-                };
-                let fields = spec.fields(&form.arguments);
-                form.arguments.truncate(fields.len());
-                while form.arguments.len() < fields.len() {
-                    form.arguments
-                        .push(fields[form.arguments.len()].default.clone());
-                }
+                form.set_argument(index, value, selected, &catalog)?;
                 bindings::draft(&form.reference, &form.arguments)
             }
             BindingEdit::Modifier { index, modifier } => {
-                let spec = catalog
-                    .iter()
-                    .find(|spec| spec.reference == form.reference)
-                    .ok_or(Error::InvalidSelection)?;
-                if !spec
-                    .fields(&form.arguments)
-                    .get(index)
-                    .is_some_and(|p| p.kind == ParameterKind::KeyCode)
-                    || !bindings::MODIFIER_FUNCTIONS
-                        .iter()
-                        .any(|(m, _)| *m == modifier)
-                {
-                    return Err(Error::InvalidSelection);
-                }
-                let (base, mut modifiers) =
-                    bindings::modifiers(form.arguments.get(index).ok_or(Error::InvalidSelection)?);
-                if bindings::intrinsic_modifiers(&base).contains(&modifier) {
-                    return Ok(());
-                }
-                if modifiers.contains(&modifier) {
-                    modifiers.retain(|m| m != &modifier);
-                } else {
-                    modifiers.push(modifier);
-                }
-                form.arguments[index] = bindings::with_modifiers(&base, &modifiers);
+                form.toggle_modifier(index, modifier, &catalog)?;
                 bindings::draft(&form.reference, &form.arguments)
             }
         };
@@ -284,47 +210,47 @@ impl Application {
         }
         Ok(())
     }
+    pub(crate) fn apply_definition(&mut self) -> Result<()> {
+        let draft = self.editor.as_ref().ok_or(Error::InvalidSelection)?;
+        if !draft.dirty() {
+            return Ok(());
+        }
+        let document = editor::apply(&self.project, draft)?;
+        let layers = document.layers()?;
+        let mut project = self.project.clone();
+        project.keymap.layers = layers;
+        project.zmk = Some(document);
+        let selected = editor::entries(&project, draft.section, self.active_layer.0)?
+            .into_iter()
+            .find(|entry| entry.name == draft.get("name").trim())
+            .map(|entry| entry.id)
+            .or_else(|| draft.node.clone())
+            .ok_or(Error::InvalidSelection)?;
+        // All fallible work finishes before replacing the staged project.
+        let before = std::mem::replace(&mut self.project, project);
+        self.record_edit(before);
+        if let Some(current) = &mut self.editor {
+            current.node = Some(selected);
+            for field in &mut current.fields {
+                field.initial.clone_from(&field.value);
+            }
+            current.sequence_changed = false;
+            current.error = None;
+        }
+        self.validate();
+        self.reset_draft();
+        self.status = "Changes staged · Save and build to update firmware".into();
+        Ok(())
+    }
     pub(crate) fn stage_definition(&mut self) {
-        let Some(draft) = self.editor.as_ref().filter(|draft| draft.dirty()).cloned() else {
+        if self.editor.as_ref().is_none_or(|draft| !draft.dirty()) {
             return;
-        };
-        match editor::apply(&self.project, &draft) {
-            Ok(document) => {
-                let Ok(layers) = document.layers() else {
-                    return;
-                };
-                let before = self.project.clone();
-                self.project.keymap.layers = layers;
-                self.project.zmk = Some(document);
-                self.record_edit(before);
-                let selected = editor::entries(&self.project, draft.section, self.active_layer.0)
-                    .ok()
-                    .and_then(|entries| {
-                        entries
-                            .into_iter()
-                            .find(|entry| entry.name == draft.get("name").trim())
-                            .map(|entry| entry.id)
-                    })
-                    .or(draft.node.clone());
-                if let Some(current) = &mut self.editor {
-                    current.node = selected;
-                    for field in &mut current.fields {
-                        field.initial = field.value.clone();
-                    }
-                    current.sequence_changed = false;
-                    current.error = None;
-                }
-                self.validate();
-                self.reset_draft();
-                self.status = "Changes staged · Save and build to update firmware".into();
+        }
+        if let Err(error) = self.apply_definition() {
+            if let Some(current) = &mut self.editor {
+                current.error = Some(error.to_string());
             }
-            Err(error) => {
-                if let Some(current) = &mut self.editor {
-                    current.error = Some(error.to_string());
-                }
-                self.status =
-                    "Complete or discard the invalid draft before leaving this editor".into();
-            }
+            self.status = "Complete or discard the invalid draft before leaving this editor".into();
         }
     }
 }

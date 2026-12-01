@@ -24,3 +24,4 @@ pub mod editor;
 pub mod build_environment;
 pub mod live;
 pub mod local_build;
+pub mod updates;

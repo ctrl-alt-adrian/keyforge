@@ -53,6 +53,8 @@ pub struct Preferences {
     pub reduced_motion: bool,
     #[serde(default)]
     pub local_keymap_directory: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -76,6 +78,7 @@ impl Default for Preferences {
             appearance: Appearance::System,
             reduced_motion: false,
             local_keymap_directory: None,
+            skipped_update_version: None,
         }
     }
 }
@@ -192,6 +195,7 @@ impl Workspace {
             appearance: self.preferences.appearance,
             reduced_motion: self.preferences.reduced_motion,
             local_keymap_directory: self.preferences.local_keymap_directory.clone(),
+            skipped_update_version: self.preferences.skipped_update_version.clone(),
             ..Preferences::default()
         };
         self.focus_mode = false;

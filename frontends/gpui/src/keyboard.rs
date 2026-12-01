@@ -6,7 +6,7 @@ use keyforge_core::{Binding, layout::Point as WorldPoint};
 
 pub fn view(app: &Keyforge, cx: &mut Context<Keyforge>) -> AnyElement {
     let theme = cx.theme().clone();
-    let layers = app.core.project.keymap.layers.clone();
+    let layers = &app.core.project.keymap.layers;
     let reduced = app.core.workspace.preferences.reduced_motion;
     let keyboard = app.core.project.keyboard.clone();
     let camera = app.camera;
@@ -32,7 +32,7 @@ pub fn view(app: &Keyforge, cx: &mut Context<Keyforge>) -> AnyElement {
                 .binding(app.core.active_layer, key.position)
                 .cloned()
                 .expect("Validated key binding");
-            let label = keycap::for_binding(&binding, &layers, behaviors);
+            let label = keycap::for_binding(&binding, layers, behaviors);
             (
                 binding,
                 app.core.modified(app.core.active_layer, key.position),

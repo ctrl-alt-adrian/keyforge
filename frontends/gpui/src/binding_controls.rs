@@ -198,18 +198,6 @@ impl Keyforge {
                 .unwrap_or_default();
             self.binding_catalog_target = Some(self.binding_target.clone());
             self.binding_catalog_source = source.cloned();
-            let mut choices = self
-                .binding_catalog
-                .iter()
-                .map(|spec| {
-                    BindingChoice::new(&spec.reference, &spec.name)
-                        .with_label(format!("{} ({})", spec.name, spec.reference))
-                })
-                .collect::<Vec<_>>();
-            choices.push(BindingChoice::new("", "Custom / module binding…"));
-            self.behavior_select.update(cx, |state, cx| {
-                state.set_items(BindingOptions::new(choices), window, cx)
-            });
         }
         self.binding_errors = self.core.assignment_errors(&self.binding_target);
         self.binding_preview = None;
@@ -299,6 +287,9 @@ impl Keyforge {
                 self.inputs[index]
                     .update(cx, |state, cx| state.set_value(value.clone(), window, cx));
             }
+            if self.expanded_action != Some(index) || field.kind == ParameterKind::Expression {
+                continue;
+            }
             let selected = if field.kind == ParameterKind::KeyCode {
                 bindings::modifiers(&value).0
             } else {
@@ -324,31 +315,28 @@ impl Keyforge {
             if !choices.iter().any(|item| item.value == selected) && !selected.is_empty() {
                 choices.insert(0, BindingChoice::new(&selected, "Current value"));
             }
-            if self.expanded_action == Some(index) && field.kind != ParameterKind::Expression {
-                let context = (self.binding_target.clone(), index);
-                if self.picker_context.as_ref() != Some(&context) || self.parameter_picker.is_none()
-                {
-                    let owner = cx.entity().downgrade();
-                    let target = self.binding_target.clone();
-                    let picker = cx.new(|cx| {
-                        gpui_component::list::ListState::new(
-                            crate::parameter_picker::ParameterPicker::new(
-                                choices, target, index, owner,
-                            ),
-                            window,
-                            cx,
-                        )
-                        .searchable(true)
-                    });
-                    picker.update(cx, |picker, cx| picker.focus(window, cx));
-                    self.parameter_picker = Some(picker);
-                    self.picker_context = Some(context);
-                } else if let Some(picker) = &self.parameter_picker {
-                    picker.update(cx, |picker, cx| {
-                        picker.delegate_mut().set_items(choices);
-                        cx.notify();
-                    });
-                }
+            let context = (self.binding_target.clone(), index);
+            if self.picker_context.as_ref() != Some(&context) || self.parameter_picker.is_none() {
+                let owner = cx.entity().downgrade();
+                let target = self.binding_target.clone();
+                let picker = cx.new(|cx| {
+                    gpui_component::list::ListState::new(
+                        crate::parameter_picker::ParameterPicker::new(
+                            choices, target, index, owner,
+                        ),
+                        window,
+                        cx,
+                    )
+                    .searchable(true)
+                });
+                picker.update(cx, |picker, cx| picker.focus(window, cx));
+                self.parameter_picker = Some(picker);
+                self.picker_context = Some(context);
+            } else if let Some(picker) = &self.parameter_picker {
+                picker.update(cx, |picker, cx| {
+                    picker.delegate_mut().set_items(choices);
+                    cx.notify();
+                });
             }
         }
     }

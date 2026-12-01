@@ -44,7 +44,7 @@ impl Keyforge {
             .h(px(34.))
             .on_click(cx.listener(move |this, _, w, cx| this.command(command.clone(), w, cx)))
     }
-    pub(crate) fn workspace(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(feature = "gallery")]
         if self.gallery {
             return self.gallery_view(cx).into_any_element();
@@ -81,7 +81,7 @@ impl Keyforge {
                         }),
                 );
         } else if self.core.destination == Destination::Settings {
-            center = center.child(self.preferences(cx));
+            center = center.child(self.preferences(window, cx));
         } else if self.core.destination == Destination::Repository {
             center = center.child(self.connection_screen(cx));
         } else if let Some(section) = keyforge_core::live::section(self.core.destination) {
@@ -236,7 +236,7 @@ impl Keyforge {
                 el.child(self.layer_controls(cx))
             })
     }
-    fn preferences(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn preferences(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         use keyforge_core::workspace::Appearance;
         let appearance = div().flex().flex_wrap().gap_2().children(
             [
@@ -313,6 +313,6 @@ impl Keyforge {
             .child(setting_row("Reduced motion", "Disable pane and selection transitions.", motion, cx))
             .child(setting_row("Local keymap save directory", "Changing this folder creates a configuration copy on your next local save; the original stays intact.", location, cx))
             .child(self.build_setup_panel(cx))
-            .child(div().mt_4().text_size(px(12.)).text_color(cx.theme().muted_foreground).child("Preferences save automatically on this device."))
+            .child(self.update_panel(window, cx))
     }
 }

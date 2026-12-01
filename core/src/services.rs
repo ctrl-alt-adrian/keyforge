@@ -4,10 +4,44 @@ use crate::{
     workspace::Preferences,
 };
 use std::{
+    io::{self, BufRead, BufReader, Read},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
+
+/// Stream process output without treating an I/O/UTF-8 error as end of output.
+/// A closed consumer stops reading normally because its view no longer exists.
+pub(crate) fn read_process_lines(
+    stream: impl Read,
+    mut on_line: impl FnMut(String) -> bool,
+) -> io::Result<()> {
+    for line in BufReader::new(stream).lines() {
+        if !on_line(line?) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_process_output(
+    readers: Vec<thread::JoinHandle<io::Result<()>>>,
+) -> io::Result<()> {
+    let mut result = Ok(());
+    // Join every reader even if an earlier one failed, so no pipe task outlives
+    // the operation's terminal event.
+    for reader in readers {
+        let finished = reader.join().unwrap_or_else(|_| {
+            Err(io::Error::other(
+                "Process output reader stopped unexpectedly",
+            ))
+        });
+        if result.is_ok() {
+            result = finished;
+        }
+    }
+    result.map_err(|error| io::Error::new(error.kind(), format!("Reading process output: {error}")))
+}
 
 pub fn sample_project() -> Result<Project> {
     decode_project(include_str!("../../fixtures/keymaps/corne.json"))
@@ -195,5 +229,76 @@ impl StorageWorker {
             .send(StorageRequest::Flush(finished))
             .map_err(|_| crate::Error::ServiceUnavailable)?;
         Ok(completion)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_read_failures_reach_the_caller_without_losing_earlier_lines() {
+        struct FailedOutput;
+        impl Read for FailedOutput {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "compiler pipe failed",
+                ))
+            }
+        }
+        let (sender, lines) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let stream = io::Cursor::new(b"earlier compiler error\n").chain(FailedOutput);
+            read_process_lines(stream, |line| sender.send(line).is_ok())
+        });
+        let error = finish_process_output(vec![reader]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(
+            lines.into_iter().collect::<Vec<_>>(),
+            vec!["earlier compiler error"]
+        );
+    }
+
+    #[test]
+    fn an_unavailable_preference_worker_does_not_leave_a_build_active() {
+        use crate::{
+            Application, Command, Error,
+            build_environment::State,
+            zmk::{Document, Origin},
+        };
+        let keyboard = sample_project().unwrap().keyboard;
+        let bindings = vec!["&kp A"; keyboard.keys.len()].join(" ");
+        let source = format!(
+            "/ {{ keymap {{ compatible = \"zmk,keymap\"; base {{ bindings = <{bindings}>; }}; }}; }};"
+        );
+        let document = Document {
+            source: source.clone(),
+            origin: Origin::Local {
+                path: "not-opened/corne.keymap".into(),
+                saved_source: source,
+            },
+        };
+        let mut app = Application::from_project(document.project(keyboard).unwrap()).unwrap();
+        app.initialize_live_ui();
+        app.build_environment = State::Ready {
+            engine: "not-launched".into(),
+        };
+        let (sender, requests) = mpsc::channel();
+        drop(requests);
+        let (_events, receiver) = mpsc::channel();
+        app.storage = Some(StorageWorker {
+            sender,
+            receiver,
+            pending: 0,
+        });
+        let before = app.build.clone();
+        assert!(matches!(
+            app.dispatch(Command::SaveAndBuild),
+            Err(Error::ServiceUnavailable)
+        ));
+        assert_eq!(app.build, before);
+        assert!(!app.needs_poll());
+        assert!(!app.has_changes());
     }
 }

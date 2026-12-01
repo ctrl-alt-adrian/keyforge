@@ -1,5 +1,8 @@
 # Keyforge
 
+[![Version](https://img.shields.io/badge/version-v0.2.0-blue)](CHANGELOG.md)
+[![Release builds](https://github.com/ctrl-alt-adrian/keyforge/actions/workflows/release.yml/badge.svg)](https://github.com/ctrl-alt-adrian/keyforge/actions/workflows/release.yml)
+
 A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds.
 
 <img width="1425" height="872" alt="image" src="https://github.com/user-attachments/assets/26f45ee5-ee93-49da-a5a0-75055a43038c" />
@@ -26,6 +29,7 @@ A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds
 - View compiler output, errors and warnings in the app.
 - Save changes back to GitHub explicitly.
 - Reopen the last saved keymap when the app starts.
+- Check for application updates and install signed releases from within Keyforge.
 
 ## Getting started
 
@@ -38,6 +42,26 @@ cargo app --release
 ```
 
 The first run takes longer because Cargo has to compile the app and its dependencies.
+
+### Build locally
+
+Build a development executable without launching it:
+
+```sh
+cargo build-local
+```
+
+The executable is `frontends/gpui/target/debug/keyforge-gpui` (`.exe` on Windows).
+Use `cargo app` to run it. For an optimized build, use `cargo build-app`, then
+`cargo app --release` to run it. Both build commands use the checked-in lockfile.
+
+### Release and deployment
+
+See the [build and release instructions](docs/releasing.md) for native
+prerequisites, packaging and the release checklist. Pushing a matching `vX.Y.Z`
+tag for a reviewed commit on `main` triggers Linux, macOS and Windows builds.
+The workflow publishes checksummed archives to GitHub Releases after every
+platform succeeds. Branch pushes and pull requests do not trigger deployment.
 
 ## Usage
 
@@ -82,6 +106,18 @@ Install Docker or Podman and make sure your user can run it. Your configuration 
 Click **Save and build**. If you opened the configuration from GitHub, Keyforge offers to make a local copy first. It also asks before downloading a missing build image.
 
 Compiler output appears under **Output**, with errors and warnings under **Problems**. Successful firmware appears under **Artifacts**, grouped by build and target, with export and folder controls. Previous successes remain distinguishable from the latest build. Later builds reuse cached dependencies and build files.
+
+### Update Keyforge
+
+Release builds check GitHub Releases at startup and every 12 hours. When a newer
+stable version is available, a modal offers **Install**, **Skip this version**
+or **Install later**. You can also check under **Preferences → Application updates**.
+
+Installation verifies the signed package and its application version before
+replacing the app and restarting. Save your edits or explicitly discard them
+when prompted; running firmware builds must finish or be cancelled first.
+Updates need a writable installation folder. Development builds support manual
+checks but do not replace themselves.
 
 ## Current limits
 

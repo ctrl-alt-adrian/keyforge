@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme,
+    ActiveTheme, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants},
 };
 use keyforge_core::{Binding, BuildStatus};
@@ -172,6 +172,27 @@ pub fn confirmation(
         )
 }
 
+/// Initial Enter dismisses a lifecycle prompt while its safe action has focus.
+pub(crate) fn confirmation_actions(
+    cancel_focus: FocusHandle,
+    on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .track_focus(&cancel_focus)
+        .key_context("KeyforgeCloseConfirmation")
+        .on_action(
+            move |_: &crate::actions::CloseConfirmationEnter, window, cx| {
+                cx.stop_propagation();
+                if cancel_focus.is_focused(window) {
+                    on_cancel(window, cx);
+                    window.close_dialog(cx);
+                }
+            },
+        )
+}
+
 /// A primary and secondary action with equal widths and a shared button size.
 /// Callers provide labels, availability and handlers; layout stays consistent.
 #[derive(IntoElement)]
@@ -241,7 +262,10 @@ pub fn key_preview(
 ) -> Div {
     let label = crate::keycap::for_binding(binding, layers, behaviors);
     let primary = if let Some(path) = label.primary.icon {
-        svg().path(path).size(px(22.)).into_any_element()
+        gpui_component::Icon::default()
+            .path(path)
+            .size(px(22.))
+            .into_any_element()
     } else {
         div()
             .text_size(px(18.))
@@ -294,16 +318,18 @@ pub fn key_preview(
                 })
                 .child(primary),
         )
-        .child(
-            div()
-                .text_size(px(9.))
-                .text_color(cx.theme().muted_foreground)
-                .max_w(px(46.))
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .overflow_hidden()
-                .child(label.secondary.text),
-        )
+        .when(!label.secondary.empty(), |preview| {
+            preview.child(
+                div()
+                    .text_size(px(9.))
+                    .text_color(cx.theme().muted_foreground)
+                    .max_w(px(46.))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(label.secondary.text),
+            )
+        })
 }
 pub fn build_status(status: BuildStatus, cx: &App) -> Div {
     let (text, color) = match status {

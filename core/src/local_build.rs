@@ -7,7 +7,6 @@ use crate::{
 use std::{
     fs,
     hash::{Hash, Hasher},
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -28,6 +27,18 @@ fn unique() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+fn excluded_directory(name: &std::ffi::OsStr) -> bool {
+    [
+        ".git",
+        ".keyforge",
+        ".west",
+        "target",
+        "node_modules",
+        "build",
+    ]
+    .iter()
+    .any(|excluded| name == *excluded)
 }
 
 pub fn configuration_root(path: &Path) -> Result<PathBuf> {
@@ -67,16 +78,7 @@ fn collect_keymaps(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            if ![
-                ".git",
-                ".keyforge",
-                ".west",
-                "target",
-                "node_modules",
-                "build",
-            ]
-            .contains(&entry.file_name().to_string_lossy().as_ref())
-            {
+            if !excluded_directory(&entry.file_name()) {
                 collect_keymaps(&entry.path(), files)?;
             }
         } else if kind.is_file()
@@ -94,16 +96,7 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
-        if [
-            ".git",
-            ".keyforge",
-            ".west",
-            "target",
-            "node_modules",
-            "build",
-        ]
-        .contains(&entry.file_name().to_string_lossy().as_ref())
-        {
+        if excluded_directory(&entry.file_name()) {
             continue;
         }
         let target = destination.join(entry.file_name());
@@ -265,15 +258,7 @@ pub fn build(
     let mut hash = std::hash::DefaultHasher::new();
     root.hash(&mut hash);
     IMAGE.hash(&mut hash);
-    let base = if let Some(base) = std::env::var_os("KEYFORGE_DATA_DIR") {
-        PathBuf::from(base)
-    } else {
-        directories::ProjectDirs::from("dev", "Keyforge", "Keyforge")
-            .ok_or_else(|| invalid("No application data directory"))?
-            .data_local_dir()
-            .to_path_buf()
-    };
-    let cache = base
+    let cache = crate::persistence::data_directory()?
         .join("firmware-builds")
         .join(format!("{:016x}", hash.finish()));
     fs::create_dir_all(&cache)?;
@@ -373,7 +358,7 @@ pub fn build(
         vec![],
     );
     let mut child = command.spawn()?;
-    let (lines, received) = mpsc::channel();
+    let (lines, received) = mpsc::sync_channel(1024);
     let mut readers = vec![];
     for stream in [
         child
@@ -390,14 +375,7 @@ pub fn build(
     {
         let lines = lines.clone();
         readers.push(thread::spawn(move || {
-            for line in BufReader::new(stream)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if lines.send(line).is_err() {
-                    break;
-                }
-            }
+            crate::services::read_process_lines(stream, |line| lines.send(line).is_ok())
         }));
     }
     drop(lines);
@@ -431,20 +409,18 @@ pub fn build(
         }
         thread::sleep(Duration::from_millis(50));
     };
-    for reader in readers {
-        let _ = reader.join();
-    }
     if cancelling {
         let _ = Command::new(&engine)
             .args(["rm", "--force", &name])
             .stdin(Stdio::null())
             .output();
     }
-    loop {
-        let remaining = received.try_iter().take(100).collect::<Vec<_>>();
-        if remaining.is_empty() {
-            break;
-        }
+    // Readers may still be draining pipe buffers after the process exits.
+    // Consume until disconnect before joining them: the bounded queue must not
+    // block a reader while this thread waits for it to finish.
+    while let Ok(first) = received.recv() {
+        let mut remaining = vec![first];
+        remaining.extend(received.try_iter().take(99));
         emit(
             sender,
             request,
@@ -455,6 +431,7 @@ pub fn build(
             vec![],
         );
     }
+    crate::services::finish_process_output(readers)?;
     if cancelling {
         emit(
             sender,

@@ -9,6 +9,15 @@ use std::{
 pub struct LocalStorage {
     pub directory: PathBuf,
 }
+pub(crate) fn data_directory() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("KEYFORGE_DATA_DIR") {
+        Ok(PathBuf::from(path))
+    } else {
+        directories::ProjectDirs::from("dev", "Keyforge", "Keyforge")
+            .map(|dirs| dirs.data_local_dir().to_owned())
+            .ok_or_else(|| Error::InvalidDocument("No application data directory".into()))
+    }
+}
 impl LocalStorage {
     pub fn for_frontend(frontend: &str) -> Result<Self> {
         if !["iced", "gpui", "egui"].contains(&frontend) {
@@ -16,16 +25,8 @@ impl LocalStorage {
                 "Unknown frontend storage namespace".into(),
             ));
         }
-        let base = if let Some(path) = std::env::var_os("KEYFORGE_DATA_DIR") {
-            PathBuf::from(path)
-        } else {
-            directories::ProjectDirs::from("dev", "Keyforge", "Keyforge")
-                .ok_or_else(|| Error::InvalidDocument("No application data directory".into()))?
-                .data_local_dir()
-                .to_owned()
-        };
         Ok(Self {
-            directory: base.join(frontend),
+            directory: data_directory()?.join(frontend),
         })
     }
     pub fn document_path(&self) -> PathBuf {
@@ -80,13 +81,13 @@ pub fn export_artifact(source: &Path, directory: &Path) -> Result<PathBuf> {
     output.sync_all()?;
     Ok(target)
 }
-fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     let parent = path
         .parent()
         .ok_or_else(|| Error::InvalidDocument("Missing storage parent".into()))?;
     fs::create_dir_all(parent)?;
-    // Same-directory temporary file; serialize writes through the worker.
+    // Same-directory temporary file; each owning worker serializes its writes.
     let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let mut file = fs::File::create(&temporary)?;
     file.write_all(&bytes)?;

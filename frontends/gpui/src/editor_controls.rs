@@ -1,5 +1,5 @@
 //! GPUI control entities mirror the core's drafts; they never own documents.
-use crate::app::Keyforge;
+use crate::app::{BindingDisplay, DefinitionControl, Keyforge};
 use gpui::*;
 use gpui_component::{
     WindowExt,
@@ -15,6 +15,13 @@ pub(crate) enum PathAction {
     ExportArtifact { build: u64, name: String },
     SaveLocal { build: bool },
     LocalKeymapDirectory,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum CloseAction {
+    #[default]
+    Quit,
+    InstallUpdate,
 }
 
 impl Keyforge {
@@ -120,7 +127,7 @@ impl Keyforge {
             })
             .unwrap_or_default();
         self.definition_kind.clear();
-        self.definition_summaries.clear();
+        self.definition_bindings.clear();
         if let Some(draft) = &self.core.editor
             && section == Some(draft.section)
         {
@@ -137,24 +144,32 @@ impl Keyforge {
                 })
                 .unwrap_or_else(|| draft.get("behavior-type").into());
             let catalog = keyforge_core::bindings::macro_catalog(document);
-            let mut summaries = std::collections::BTreeMap::new();
+            let mut bindings = std::collections::BTreeMap::new();
             for field in &draft.fields {
                 if field.id != "bindings" && !field.id.starts_with("step-bindings-") {
                     continue;
                 }
-                summaries.insert(
-                    field.value.clone(),
-                    self.summarize_binding(&field.value, &catalog),
-                );
-                for span in keyforge_core::zmk::binding_spans(&field.value).unwrap_or_default() {
-                    let source = &field.value[span];
-                    summaries
+                let spans = keyforge_core::zmk::binding_spans(&field.value).unwrap_or_default();
+                for span in &spans {
+                    let source = &field.value[span.clone()];
+                    bindings
                         .entry(source.to_string())
-                        .or_insert_with(|| self.summarize_binding(source, &catalog));
+                        .or_insert_with(|| BindingDisplay {
+                            summary: self.summarize_binding(source, &catalog),
+                            spans: std::iter::once(0..source.len()).collect(),
+                        });
                 }
+                bindings.insert(
+                    field.value.clone(),
+                    BindingDisplay {
+                        summary: self.summarize_binding(&field.value, &catalog),
+                        spans,
+                    },
+                );
             }
-            self.definition_summaries = summaries;
+            self.definition_bindings = bindings;
         }
+
         let name = self
             .core
             .layer_name_draft
@@ -208,6 +223,10 @@ impl Keyforge {
             .as_ref()
             .map(|draft| draft.fields.clone())
             .unwrap_or_default();
+        self.definition_inputs
+            .retain(|id, _| fields.iter().any(|field| field.id == *id));
+        self.definition_choices
+            .retain(|id, _| fields.iter().any(|field| field.id == *id));
         for mut field in fields {
             if self.definition_source
                 && let Some(index) = field
@@ -252,10 +271,8 @@ impl Keyforge {
                 if !self.definition_choices.contains_key(&field.id) {
                     let state = crate::binding_controls::new_choices(window, cx);
                     let id = field.id.clone();
-                    self._subscriptions.push(cx.subscribe_in(
-                        &state,
-                        window,
-                        move |_, _, event, window, cx| {
+                    let subscription =
+                        cx.subscribe_in(&state, window, move |_, _, event, window, cx| {
                             if let SelectEvent::Confirm(Some(value)) = event {
                                 let value = value.clone();
                                 let id = id.clone();
@@ -293,30 +310,35 @@ impl Keyforge {
                                     }
                                 });
                             }
+                        });
+                    self.definition_choices.insert(
+                        field.id.clone(),
+                        DefinitionControl {
+                            state,
+                            _subscription: subscription,
                         },
-                    ));
-                    self.definition_choices.insert(field.id.clone(), state);
-                }
-                self.definition_choices[&field.id].update(cx, |state, cx| {
-                    state.set_items(
-                        crate::binding_controls::BindingOptions::new(choices),
-                        window,
-                        cx,
                     );
-                    if field.kind == Kind::Layers {
-                        state.set_selected_index(None, window, cx);
-                    } else {
-                        state.set_selected_value(&field.value, window, cx);
-                    }
-                });
+                }
+                self.definition_choices[&field.id]
+                    .state
+                    .update(cx, |state, cx| {
+                        state.set_items(
+                            crate::binding_controls::BindingOptions::new(choices),
+                            window,
+                            cx,
+                        );
+                        if field.kind == Kind::Layers {
+                            state.set_selected_index(None, window, cx);
+                        } else {
+                            state.set_selected_value(&field.value, window, cx);
+                        }
+                    });
             } else {
                 if !self.definition_inputs.contains_key(&field.id) {
                     let state = cx.new(|cx| InputState::new(window, cx));
                     let id = field.id.clone();
-                    self._subscriptions.push(cx.subscribe_in(
-                        &state,
-                        window,
-                        move |this, input, event, window, cx| {
+                    let subscription =
+                        cx.subscribe_in(&state, window, move |this, input, event, window, cx| {
                             if matches!(event, InputEvent::Change) {
                                 let value = input.read(cx).value().to_string();
                                 let group = id
@@ -345,12 +367,24 @@ impl Keyforge {
                                     this.command(command, window, cx);
                                 }
                             }
+                        });
+                    self.definition_inputs.insert(
+                        field.id.clone(),
+                        DefinitionControl {
+                            state,
+                            _subscription: subscription,
                         },
-                    ));
-                    self.definition_inputs.insert(field.id.clone(), state);
+                    );
                 }
-                if self.definition_inputs[&field.id].read(cx).value().as_ref() != field.value {
+                if self.definition_inputs[&field.id]
+                    .state
+                    .read(cx)
+                    .value()
+                    .as_ref()
+                    != field.value
+                {
                     self.definition_inputs[&field.id]
+                        .state
                         .update(cx, |state, cx| state.set_value(field.value, window, cx));
                 }
             }
@@ -363,6 +397,9 @@ impl Keyforge {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.update_locks_editor() {
+            return;
+        }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: matches!(action, PathAction::Open),
             directories: !matches!(action, PathAction::Open),
@@ -420,6 +457,9 @@ impl Keyforge {
         .detach();
     }
     pub(crate) fn save_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_locks_editor() {
+            return;
+        }
         self.build_setup_prompted = false;
         if self
             .core
@@ -445,12 +485,7 @@ impl Keyforge {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.core.workspace.focus_mode {
-            self.command(Command::ToggleFocusMode, window, cx);
-        }
-        if !self.core.workspace.visible(keyforge_core::Pane::Left) {
-            self.command(Command::TogglePane(keyforge_core::Pane::Left), window, cx);
-        }
+        self.show_pane(keyforge_core::Pane::Left, window, cx);
         self.command(Command::BeginLayerRename(layer), window, cx);
         if self
             .core
@@ -467,10 +502,16 @@ impl Keyforge {
 
 impl Keyforge {
     pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.core.updates.installing() {
+            self.core.status = "Wait for the application update to finish before closing.".into();
+            cx.notify();
+            return false;
+        }
         if self.closing_prompt || self.closing_storage {
             return false;
         }
         if self.core.connection.busy {
+            self.close_action = CloseAction::Quit;
             self.core.status = "Wait for the current repository operation before closing.".into();
             cx.notify();
             return false;
@@ -479,11 +520,13 @@ impl Keyforge {
             self.core.build_environment,
             keyforge_core::build_environment::State::Installing { .. }
         ) {
+            self.close_action = CloseAction::Quit;
             self.core.status = "Wait for build environment setup before closing.".into();
             cx.notify();
             return false;
         }
         if self.core.build.status.active() {
+            self.close_action = CloseAction::Quit;
             self.core.status = "Cancel the running build before closing Keyforge.".into();
             cx.notify();
             return false;
@@ -504,7 +547,8 @@ impl Keyforge {
                         this.closing_storage = false;
                         this.core.poll();
                         if this.request_close(window, cx) {
-                            window.remove_window();
+                            let action = std::mem::take(&mut this.close_action);
+                            this.complete_close(action, window, cx);
                         } else {
                             cx.notify();
                         }
@@ -538,7 +582,10 @@ impl Keyforge {
         } else {
             "Discard unsaved changes?"
         };
-        let confirm_label = if storage_error.is_some() {
+        let updating = matches!(self.close_action, CloseAction::InstallUpdate);
+        let confirm_label = if updating {
+            "Discard and update"
+        } else if storage_error.is_some() {
             "Close anyway"
         } else {
             "Discard and close"
@@ -548,6 +595,7 @@ impl Keyforge {
         let dismiss_prompt = move |window: &mut Window, cx: &mut App| {
             let _ = close_view.update(cx, |this, cx| {
                 this.closing_prompt = false;
+                this.close_action = CloseAction::Quit;
                 this.focus.focus(window);
                 cx.notify();
             });
@@ -574,23 +622,7 @@ impl Keyforge {
                 let cancel_focus = cancel_focus.clone();
                 let cancel_prompt = cancel_prompt.clone();
                 vec![
-                    div()
-                        .flex()
-                        .gap_2()
-                        .track_focus(&cancel_focus)
-                        .key_context("KeyforgeCloseConfirmation")
-                        .on_action(
-                            move |_: &crate::actions::CloseConfirmationEnter, window, cx| {
-                                // The dialog's Enter binding otherwise confirms even
-                                // when Keep editing is focused. Focused buttons retain
-                                // their native key-up click; initial Enter cancels.
-                                cx.stop_propagation();
-                                if cancel_focus.is_focused(window) {
-                                    cancel_prompt(window, cx);
-                                    window.close_dialog(cx);
-                                }
-                            },
-                        )
+                    crate::components::confirmation_actions(cancel_focus, cancel_prompt)
                         .child(cancel(window, cx))
                         .child(ok(window, cx)),
                 ]
@@ -598,13 +630,33 @@ impl Keyforge {
             .on_ok(move |_, window, cx| {
                 let _ = confirm_view.update(cx, |this, cx| {
                     this.closing_prompt = false;
-                    cx.defer_in(window, |_, window, _| window.remove_window());
+                    let action = std::mem::take(&mut this.close_action);
+                    let view = cx.entity().downgrade();
+                    cx.defer_in(window, move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.complete_close(action, window, cx));
+                    });
                 });
                 true
             })
             .on_close(move |_, window, cx| dismiss_prompt(window, cx))
         });
-        dialog_focus.focus(window);
+        window.on_next_frame(move |window, _| dialog_focus.focus(window));
         false
+    }
+    pub(crate) fn complete_close(
+        &mut self,
+        action: CloseAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CloseAction::Quit => window.remove_window(),
+            CloseAction::InstallUpdate => {
+                self.focus.focus(window);
+                self.core.updates.install();
+                self.schedule_poll(window, cx);
+                cx.notify();
+            }
+        }
     }
 }
