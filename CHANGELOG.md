@@ -5,7 +5,7 @@ by matching `vX.Y.Z` tags.
 
 ## [Unreleased]
 
-## [0.2.0]
+## [0.2.0] - 2026-12-01
 
 ### Fixed
 
