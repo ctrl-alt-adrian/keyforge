@@ -1,6 +1,6 @@
 # Keyforge
 
-[![Version](https://img.shields.io/badge/version-v0.2.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.2.1-blue)](CHANGELOG.md)
 [![Release builds](https://github.com/ctrl-alt-adrian/keyforge/actions/workflows/release.yml/badge.svg)](https://github.com/ctrl-alt-adrian/keyforge/actions/workflows/release.yml)
 
 A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds.
@@ -32,6 +32,27 @@ A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds
 - Check for application updates and install signed releases from within Keyforge.
 
 ## Getting started
+
+### Linux packages (unreleased)
+
+The Linux packaging workflow now produces x86-64 `.deb`, `.rpm`, and `.AppImage`
+downloads with desktop integration. These additions are not in the published
+v0.2.0 release yet. They target GNU/Linux with glibc 2.35 or newer and a working
+Vulkan driver and the desktop's XKB library; a package format alone does not
+guarantee every distro/version.
+
+Use AppImage for in-app updates. Debian/RPM installations remain managed by the
+system package manager. See [Linux packaging and installation](docs/linux-packaging.md).
+
+Once a release containing these packages is published, install the matching version:
+
+| Format | Install or run |
+|---|---|
+| Debian/Ubuntu | `sudo apt install ./Keyforge_X.Y.Z_amd64.deb` |
+| Fedora | `sudo dnf install ./Keyforge-X.Y.Z-1.x86_64.rpm` |
+| AppImage | Make `Keyforge_X.Y.Z_amd64.AppImage` executable, then launch it. |
+
+### Build from source
 
 Install [Rust](https://rustup.rs/) and the native build dependencies for your system. On Linux, you'll need a C/C++ toolchain, pkg-config, Wayland/X11, xkbcommon, Fontconfig/FreeType, OpenSSL and Vulkan support.
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Keyforge
+Comment=Edit ZMK keymaps and build keyboard firmware
+Exec=keyforge
+Icon=keyforge
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=dev.keyforge.Keyforge
