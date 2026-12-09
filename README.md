@@ -7,7 +7,13 @@ A desktop editor for [ZMK](https://zmk.dev/) keymaps, with local firmware builds
 
 <img width="1536" height="1095" alt="image" src="https://github.com/user-attachments/assets/5c9d11e7-2b4f-4ea3-a235-3dfd5702b3bd" />
 
+# Motivation
 
+Why does Keyforge exist? Simply, Keyforge started out of a simple desire to have a fast, intuitive, and local way to edit and manage my keyboard layouts.
+
+I wanted a dedicated tool that made configuring my keyboards with less friction as possible and navigating unnecessarily complicated workflows. I took the time to build the keyboard, I have layouts already, I want something that's fast and intuitive to use that allows me to get the layout I want and move on with my life. 
+
+While Keyforge initially focuses on ZMK-powered keyboards, the long-term vision is to create a unified configuration experience for mechanical keyboards across different firmware ecosystems, built around a workflow that makes sense regardless of the keyboard being used.
 
 ## Features
 
